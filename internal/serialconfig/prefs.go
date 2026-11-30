@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // SerialPrefs are the persistent preferences for the in-app serial assistant.
@@ -223,5 +225,5 @@ func SaveSerialPrefs(p SerialPrefs) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return config.AtomicWriteFile(path, data, 0600)
 }

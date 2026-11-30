@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // TelnetQuickCmd is one slot in the telnet assistant's quick-command bar.
@@ -99,7 +101,7 @@ func SaveTelnetQuickCmds(cmds []TelnetQuickCmd) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Payload resolves a slot to the exact bytes to write. Hex slots tolerate

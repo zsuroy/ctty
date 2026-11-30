@@ -88,14 +88,24 @@ type RestoreResult struct {
 }
 
 // standardConfigFiles lists candidate files inside ctty config directory to back up.
+// Names must match the files actually written by the owning packages:
+// config.json (appconfig), ctty_history.json (history), credentials.json
+// (credential), snippets.json (ui/snippet_form) and one file per protocol
+// store. Missing files are skipped, so listing all candidates is safe.
 var standardConfigFiles = []string{
+	"config.json",
+	"ctty_history.json",
+	"credentials.json",
 	"snippets.json",
 	"serial.json",
+	"serial-prefs.json",
+	"serial-quick.json",
 	"telnet.json",
+	"telnet-prefs.json",
+	"telnet-quick.json",
 	"ftp.json",
+	"s3.json",
 	"webdav.json",
-	"history.json",
-	"settings.json",
 }
 
 // CreateBackup generates a backup archive (.tar.gz or encrypted .ctty).

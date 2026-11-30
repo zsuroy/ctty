@@ -2368,6 +2368,7 @@ func (m *serialMonitorModel) appendTxLine(label string, payload, suffix []byte) 
 		asciiTrim: trim,
 	}
 	m.addEntry(e)
+	m.refreshRxContent()
 }
 
 // sendCurrent handles a manual Enter. It always sends whatever is in the
@@ -2898,8 +2899,10 @@ func (m *serialMonitorModel) flushRxLine() {
 	m.addEntry(e)
 }
 
-// addEntry stores the raw entry and its rendered lines, caps both at
-// maxLines, then refreshes the pane.
+// addEntry stores the raw entry and its rendered lines, capped at maxLines.
+// It does not refresh the pane: appendRx refreshes once per received chunk
+// and writePayload after the TX echo, so a burst of N lines costs one full
+// repaint instead of N+1.
 func (m *serialMonitorModel) addEntry(e rxEntry) {
 	m.rxEntries = append(m.rxEntries, e)
 	if len(m.rxEntries) > m.maxLines {
@@ -2909,7 +2912,6 @@ func (m *serialMonitorModel) addEntry(e rxEntry) {
 	if len(m.rxLines) > m.maxLines {
 		m.rxLines = m.rxLines[len(m.rxLines)-m.maxLines:]
 	}
-	m.refreshRxContent()
 }
 
 // rebuildRx re-renders every stored entry under the current view mode. This

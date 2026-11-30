@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // QuickCmd is one slot in the serial assistant's quick-command bar. Each
@@ -133,7 +135,7 @@ func SaveQuickCmds(cmds []QuickCmd) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Payload resolves a slot to the exact bytes to write. Hex slots tolerate

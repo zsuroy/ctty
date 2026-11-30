@@ -1,8 +1,11 @@
 package history
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -160,5 +163,198 @@ func TestMigrateOldHistoryFile_NewFileExists(t *testing.T) {
 	}
 	if string(data) != `{"connections":{}}` {
 		t.Error("New file was modified when it shouldn't have been")
+	}
+}
+
+// writeWithoutTruncate overwrites the beginning of path without truncating it,
+// which is exactly how a shorter concurrent write leaves stale bytes behind.
+func writeWithoutTruncate(t *testing.T, path, content string) {
+	t.Helper()
+
+	f, err := os.OpenFile(path, os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatalf("Failed to open file for overwrite: %v", err)
+	}
+	defer f.Close()
+
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatalf("Failed to overwrite file: %v", err)
+	}
+}
+
+// TestLoadHistory_TornWriteIsSalvaged reproduces the reported startup warning
+// "invalid character '}' after top-level value": a shorter write landed on top
+// of a longer file, leaving a stale tail. The valid prefix must still load and
+// the file must be rewritten clean.
+func TestLoadHistory_TornWriteIsSalvaged(t *testing.T) {
+	tempDir := t.TempDir()
+	historyPath := filepath.Join(tempDir, "ctty_history.json")
+
+	longContent := `{
+  "connections": {
+    "web1": {"host_name": "web1", "last_connect": "2026-01-01T10:00:00Z", "connect_count": 3},
+    "web2": {"host_name": "web2", "last_connect": "2026-01-02T10:00:00Z", "connect_count": 1},
+    "web3": {"host_name": "web3", "last_connect": "2026-01-03T10:00:00Z", "connect_count": 7}
+  }
+}`
+	shortContent := `{
+  "connections": {
+    "web1": {"host_name": "web1", "last_connect": "2026-01-01T10:00:00Z", "connect_count": 4}
+  }
+}`
+
+	if err := os.WriteFile(historyPath, []byte(longContent), 0600); err != nil {
+		t.Fatalf("Failed to seed history file: %v", err)
+	}
+	writeWithoutTruncate(t, historyPath, shortContent)
+
+	// Sanity check: the file really is corrupted the way the bug reported it.
+	raw, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatalf("Failed to read seeded file: %v", err)
+	}
+	if json.Valid(raw) {
+		t.Fatalf("Expected seeded file to be invalid JSON, got valid: %q", raw)
+	}
+
+	hm := newHistoryManagerAt(historyPath)
+
+	count := hm.GetConnectionCount("web1")
+	if count != 4 {
+		t.Errorf("Expected salvaged connect_count 4, got %d", count)
+	}
+
+	// The salvaged file must be rewritten without the stale tail.
+	raw, err = os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatalf("Failed to read rewritten file: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Errorf("Expected rewritten file to be valid JSON, got %q", raw)
+	}
+}
+
+// TestLoadHistory_CorruptedFileIsBackedUp ensures a truly unreadable file is
+// moved aside instead of breaking startup.
+func TestLoadHistory_CorruptedFileIsBackedUp(t *testing.T) {
+	tempDir := t.TempDir()
+	historyPath := filepath.Join(tempDir, "ctty_history.json")
+
+	if err := os.WriteFile(historyPath, []byte("this is not json at all"), 0600); err != nil {
+		t.Fatalf("Failed to seed history file: %v", err)
+	}
+
+	hm := newHistoryManagerAt(historyPath)
+
+	if got := len(hm.GetAllConnectionsInfo()); got != 0 {
+		t.Errorf("Expected empty history after corruption, got %d entries", got)
+	}
+
+	// A backup of the damaged content must exist for inspection.
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("Failed to read temp dir: %v", err)
+	}
+
+	backedUp := false
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".corrupt-") {
+			backedUp = true
+			break
+		}
+	}
+	if !backedUp {
+		t.Error("Expected a .corrupt-* backup of the unreadable history file")
+	}
+}
+
+// TestLoadHistory_EmptyAndNullFiles covers half-written and hand-edited files.
+func TestLoadHistory_EmptyAndNullFiles(t *testing.T) {
+	cases := map[string]string{
+		"empty":      "",
+		"whitespace": "  \n\t\n ",
+		"empty map":  `{}`,
+		"null map":   `{"connections":null}`,
+	}
+
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			historyPath := filepath.Join(tempDir, "ctty_history.json")
+
+			if err := os.WriteFile(historyPath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to seed history file: %v", err)
+			}
+
+			hm := newHistoryManagerAt(historyPath)
+
+			// Recording must work even when the file carried no usable map.
+			if err := hm.RecordConnection("fresh-host"); err != nil {
+				t.Fatalf("RecordConnection() error = %v", err)
+			}
+			if got := hm.GetConnectionCount("fresh-host"); got != 1 {
+				t.Errorf("Expected connect_count 1, got %d", got)
+			}
+		})
+	}
+}
+
+// TestSaveHistoryLeavesNoTempFiles guards the atomic write path.
+func TestSaveHistoryLeavesNoTempFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	historyPath := filepath.Join(tempDir, "ctty_history.json")
+
+	hm := newHistoryManagerAt(historyPath)
+	if err := hm.RecordConnection("atomic-host"); err != nil {
+		t.Fatalf("RecordConnection() error = %v", err)
+	}
+
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("Failed to read temp dir: %v", err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(historyPath) {
+			t.Errorf("Unexpected leftover file after save: %s", e.Name())
+		}
+	}
+}
+
+// TestConcurrentRecordConnection is meaningful under -race: the port forward
+// and plain connect paths can record history concurrently.
+func TestConcurrentRecordConnection(t *testing.T) {
+	tempDir := t.TempDir()
+	historyPath := filepath.Join(tempDir, "ctty_history.json")
+
+	hm := newHistoryManagerAt(historyPath)
+
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if err := hm.RecordConnection("shared-host"); err != nil {
+					t.Errorf("RecordConnection() error = %v", err)
+				}
+				hm.GetConnectionCount("shared-host")
+				hm.GetAllConnectionsInfo()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := hm.GetConnectionCount("shared-host"); got != workers*5 {
+		t.Errorf("Expected connect_count %d, got %d", workers*5, got)
+	}
+
+	// Whatever the interleaving, the file on disk must stay valid JSON.
+	raw, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatalf("Failed to read history file: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Errorf("History file is not valid JSON after concurrent writes: %q", raw)
 	}
 }

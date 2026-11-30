@@ -367,7 +367,8 @@ var webdavRmCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		client, _ := connectWebDAVClient(args[0])
 		defer client.Close()
-		if err := client.Delete(args[1]); err != nil {
+		// Remove refuses directories; recursive deletion stays behind rmdir.
+		if err := client.Remove(args[1]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
