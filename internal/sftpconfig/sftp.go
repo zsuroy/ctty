@@ -1,7 +1,6 @@
 package sftpconfig
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,12 +29,7 @@ import (
 // All remote ops share that session and are serialized with mu so a
 // directory refresh cannot overlap an in-flight upload/download.
 type SFTPClient struct {
-	sshClient *ssh.Client
-	// Jump hosts must stay alive for as long as the target connection uses
-	// them; closing them early would drop every SFTP operation.
-	jumpClients []*ssh.Client
-	// A ProxyCommand child also has to outlive every SFTP operation.
-	proxyCmd   *proxyCommandConn
+	sshClient  *ssh.Client
 	sftp       *sftpWrapper
 	mu         sync.Mutex
 	host       config.SSHHost
@@ -64,12 +57,6 @@ type effectiveHost struct {
 	port          string
 	identityAgent string
 	identityFiles []string
-	// proxyJump is the effective ProxyJump value from ssh -G (or ctty's
-	// config parser when ssh is unavailable). empty/"none" means no jump.
-	proxyJump string
-	// proxyCommand is the effective ProxyCommand from ssh -G (or ctty's
-	// config parser). empty/"none" means no external proxy command.
-	proxyCommand string
 }
 
 // runSSHG shells out to ssh -G so SFTP honors the same effective config as
@@ -90,14 +77,6 @@ var dialAgent = dialSSHAgent
 // sshDial is a seam for tests; production dials the SSH server.
 var sshDial = ssh.Dial
 
-// The remaining seams let tests exercise ProxyJump chaining without opening
-// real sockets or performing a real SSH handshake.
-var newSSHClientConn = ssh.NewClientConn
-var newSSHClient = ssh.NewClient
-var dialViaClient = func(c *ssh.Client, addr string) (net.Conn, error) {
-	return c.Dial("tcp", addr)
-}
-
 // resolveEffectiveHost returns connection settings for hostName. When the
 // system ssh client is available it uses ssh -G for full OpenSSH-compatible
 // resolution (fixes issue #49: IdentityFile from Host * / merged config was
@@ -115,14 +94,12 @@ func resolveEffectiveHost(hostName, configFile string) effectiveHost {
 			h.port = parsed.Port
 		}
 		h.identityAgent = parsed.IdentityAgent
-		h.proxyJump = normalizeProxyJump(parsed.ProxyJump)
-		h.proxyCommand = normalizeProxyCommand(parsed.ProxyCommand)
 		if parsed.Identity != "" {
 			h.identityFiles = append(h.identityFiles, parsed.Identity)
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.proxyJump != "" || g.proxyCommandSet {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -139,14 +116,6 @@ func resolveEffectiveHost(hostName, configFile string) effectiveHost {
 			}
 			if len(g.identityFiles) > 0 {
 				h.identityFiles = g.identityFiles
-			}
-			// ssh -G always prints "proxyjump none" / "proxycommand none",
-			// so these also clear stale values from ctty's own parser.
-			if g.proxyJump != "" {
-				h.proxyJump = normalizeProxyJump(g.proxyJump)
-			}
-			if g.proxyCommandSet {
-				h.proxyCommand = normalizeProxyCommand(g.proxyCommand)
 			}
 		}
 	}
@@ -166,14 +135,12 @@ func resolveFrom(parsed *config.SSHHost, hostName, configFile string) effectiveH
 			h.port = parsed.Port
 		}
 		h.identityAgent = parsed.IdentityAgent
-		h.proxyJump = normalizeProxyJump(parsed.ProxyJump)
-		h.proxyCommand = normalizeProxyCommand(parsed.ProxyCommand)
 		if parsed.Identity != "" {
 			h.identityFiles = append(h.identityFiles, parsed.Identity)
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet || g.proxyJump != "" || g.proxyCommandSet {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -189,14 +156,6 @@ func resolveFrom(parsed *config.SSHHost, hostName, configFile string) effectiveH
 			if len(g.identityFiles) > 0 {
 				h.identityFiles = g.identityFiles
 			}
-			// ssh -G always prints "proxyjump none" / "proxycommand none",
-			// so these also clear stale values from ctty's own parser.
-			if g.proxyJump != "" {
-				h.proxyJump = normalizeProxyJump(g.proxyJump)
-			}
-			if g.proxyCommandSet {
-				h.proxyCommand = normalizeProxyCommand(g.proxyCommand)
-			}
 		}
 	}
 	return h
@@ -209,24 +168,6 @@ type sshgResult struct {
 	identityAgent    string
 	identityAgentSet bool
 	identityFiles    []string
-	proxyJump        string
-	proxyCommand     string
-	proxyCommandSet  bool
-}
-
-// normalizeProxyJump treats OpenSSH's "none" (and ctty's own placeholder) as
-// "no jump" and trims the whitespace ssh -G may leave around the value.
-func normalizeProxyJump(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || strings.EqualFold(v, "none") {
-		return ""
-	}
-	return v
-}
-
-// normalizeProxyCommand treats OpenSSH's "none" as "no external proxy".
-func normalizeProxyCommand(v string) string {
-	return normalizeProxyJump(v)
 }
 
 func parseSSHGOutput(out string) sshgResult {
@@ -254,11 +195,6 @@ func parseSSHGOutput(out string) sshgResult {
 			if val != "" {
 				r.identityFiles = append(r.identityFiles, val)
 			}
-		case "proxyjump":
-			r.proxyJump = strings.TrimSpace(val)
-		case "proxycommand":
-			r.proxyCommand = strings.TrimSpace(val)
-			r.proxyCommandSet = true
 		}
 	}
 	return r
@@ -281,367 +217,6 @@ func lookupParsedHost(hostName, configFile string) (*config.SSHHost, error) {
 		}
 	}
 	return nil, fmt.Errorf("host '%s' not found in SSH config", hostName)
-}
-
-// jumpHost is one hop of a ProxyJump chain, fully resolved so it can be
-// dialed without handing control to the external ssh client.
-type jumpHost struct {
-	name string
-	eff  effectiveHost
-}
-
-// parseJumpSpec parses one "[user@]host[:port]" entry of ProxyJump.
-func parseJumpSpec(spec string) (name, user, host, port string, err error) {
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		return "", "", "", "", errors.New("empty ProxyJump host")
-	}
-	if at := strings.LastIndex(spec, "@"); at >= 0 {
-		user, spec = spec[:at], spec[at+1:]
-	}
-	if strings.HasPrefix(spec, "[") {
-		// Bracketed IPv6 literal, optionally followed by ":port".
-		end := strings.Index(spec, "]")
-		if end < 0 {
-			return "", "", "", "", fmt.Errorf("invalid ProxyJump host %q", spec)
-		}
-		host = spec[1:end]
-		rest := strings.TrimSpace(spec[end+1:])
-		if rest != "" {
-			if !strings.HasPrefix(rest, ":") {
-				return "", "", "", "", fmt.Errorf("invalid ProxyJump host %q", spec)
-			}
-			port = rest[1:]
-		}
-	} else {
-		host = spec
-		if colon := strings.LastIndex(spec, ":"); colon >= 0 {
-			host, port = spec[:colon], spec[colon+1:]
-		}
-	}
-	if host == "" {
-		return "", "", "", "", fmt.Errorf("invalid ProxyJump host %q", spec)
-	}
-	// Leave port empty when the spec omitted it: an explicit :22 in ProxyJump
-	// must not override a different Port from the jump host's SSH config.
-	return host, user, host, port, nil
-}
-
-// resolveJumpChain expands a ProxyJump value into an ordered list of hops.
-// A hop may itself carry ProxyJump, so nested chains are resolved recursively
-// and placed before that hop. seen is seeded with the final target to catch
-// loops (including a jump pointing back at the target).
-func resolveJumpChain(value, configFile string, seen map[string]bool) ([]jumpHost, error) {
-	value = normalizeProxyJump(value)
-	if value == "" {
-		return nil, nil
-	}
-
-	var chain []jumpHost
-	for _, raw := range strings.Split(value, ",") {
-		name, user, host, port, err := parseJumpSpec(raw)
-		if err != nil {
-			return nil, err
-		}
-		eff := resolveEffectiveHost(host, configFile)
-		eff.name = name
-		if user != "" {
-			eff.user = user
-		}
-		if port != "" {
-			eff.port = port
-		}
-		if eff.port == "" {
-			eff.port = "22"
-		}
-
-		key := strings.ToLower(net.JoinHostPort(eff.hostname, eff.port))
-		if seen[key] {
-			return nil, fmt.Errorf("ProxyJump loop detected at %s", key)
-		}
-		seen[key] = true
-
-		nested, err := resolveJumpChain(eff.proxyJump, configFile, seen)
-		if err != nil {
-			return nil, err
-		}
-		chain = append(chain, nested...)
-		chain = append(chain, jumpHost{name: name, eff: eff})
-	}
-	if len(chain) > 10 {
-		return nil, fmt.Errorf("ProxyJump chain too long (%d hops)", len(chain))
-	}
-	return chain, nil
-}
-
-// jumpAuthConfig builds the SSH config for a jump host. Saved credentials are
-// looked up by the jump host's own name; an explicitly supplied password is a
-// last resort, matching how OpenSSH prompts for each hop.
-func jumpAuthConfig(hop jumpHost, password, passphrase string) (*ssh.ClientConfig, func(), error) {
-	methods, releaseAgent, err := getAuthMethods(hop.eff, passphrase)
-	if err != nil {
-		return nil, nil, err
-	}
-	cfg, err := buildSSHConfig(hop.name, hop.eff, methods)
-	if err != nil {
-		if releaseAgent != nil {
-			releaseAgent()
-		}
-		return nil, nil, err
-	}
-
-	if password == "" {
-		if saved, ok := credential.GetPassword(hop.name); ok {
-			password = saved
-		}
-	}
-	if password != "" {
-		cfg.Auth = append(cfg.Auth,
-			ssh.Password(password),
-			ssh.KeyboardInteractive(func(name, instruction string, questions []string, echos []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = password
-				}
-				return answers, nil
-			}),
-		)
-	}
-	return cfg, releaseAgent, nil
-}
-
-// dialViaJumpHosts dials each hop in turn and returns a client connected to
-// the final target plus the jump clients that must outlive that connection.
-func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.ClientConfig, password, passphrase string) (*ssh.Client, []*ssh.Client, error) {
-	var jumpClients []*ssh.Client
-	closeJumps := func() {
-		for _, c := range jumpClients {
-			_ = c.Close()
-		}
-	}
-
-	for _, hop := range jumps {
-		cfg, releaseAgent, err := jumpAuthConfig(hop, password, passphrase)
-		if err != nil {
-			closeJumps()
-			return nil, nil, fmt.Errorf("failed to build SSH config for ProxyJump host %s: %w", hop.name, err)
-		}
-
-		addr := net.JoinHostPort(hop.eff.hostname, hop.eff.port)
-		var client *ssh.Client
-		if len(jumpClients) == 0 {
-			client, err = sshDial("tcp", addr, cfg)
-		} else {
-			var conn net.Conn
-			conn, err = dialViaClient(jumpClients[len(jumpClients)-1], addr)
-			if err == nil {
-				var cc ssh.Conn
-				var chans <-chan ssh.NewChannel
-				var reqs <-chan *ssh.Request
-				cc, chans, reqs, err = newSSHClientConn(conn, addr, cfg)
-				if err == nil {
-					client = newSSHClient(cc, chans, reqs)
-				} else {
-					_ = conn.Close()
-				}
-			}
-		}
-		if releaseAgent != nil {
-			releaseAgent()
-		}
-		if err != nil {
-			closeJumps()
-			return nil, nil, fmt.Errorf("failed to connect to ProxyJump host %s (%s): %w", hop.name, addr, err)
-		}
-		jumpClients = append(jumpClients, client)
-	}
-
-	if len(jumpClients) == 0 {
-		client, err := sshDial("tcp", targetAddr, targetCfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to connect to %s: %w", targetAddr, err)
-		}
-		return client, nil, nil
-	}
-
-	conn, err := dialViaClient(jumpClients[len(jumpClients)-1], targetAddr)
-	if err != nil {
-		closeJumps()
-		return nil, nil, fmt.Errorf("failed to connect to %s through ProxyJump: %w", targetAddr, err)
-	}
-	cc, chans, reqs, err := newSSHClientConn(conn, targetAddr, targetCfg)
-	if err != nil {
-		_ = conn.Close()
-		closeJumps()
-		return nil, nil, fmt.Errorf("failed to connect to %s through ProxyJump: %w", targetAddr, err)
-	}
-	return newSSHClient(cc, chans, reqs), jumpClients, nil
-}
-
-// proxyAddr is a placeholder net.Addr for a ProxyCommand backed connection.
-// ssh.NewClientConn needs net.Conn; the child process has no meaningful local
-// or remote socket address of its own.
-type proxyAddr struct{}
-
-func (proxyAddr) Network() string { return "proxycommand" }
-func (proxyAddr) String() string  { return "proxycommand" }
-
-// lockedBuffer collects a child's stderr safely: exec writes to it from its
-// own goroutine while the dial path may read it on handshake failure.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// proxyCommandConn adapts a ProxyCommand child process's stdin/stdout into a
-// net.Conn so the SSH handshake and transport run over the external command.
-type proxyCommandConn struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr *lockedBuffer
-	once   sync.Once
-}
-
-func (c *proxyCommandConn) Read(p []byte) (int, error)  { return c.stdout.Read(p) }
-func (c *proxyCommandConn) Write(p []byte) (int, error) { return c.stdin.Write(p) }
-func (c *proxyCommandConn) LocalAddr() net.Addr         { return proxyAddr{} }
-func (c *proxyCommandConn) RemoteAddr() net.Addr        { return proxyAddr{} }
-
-// Pipes have no deadline support; the handshake timeout is enforced by a
-// watchdog in dialViaProxyCommand instead.
-func (c *proxyCommandConn) SetDeadline(time.Time) error      { return nil }
-func (c *proxyCommandConn) SetReadDeadline(time.Time) error  { return nil }
-func (c *proxyCommandConn) SetWriteDeadline(time.Time) error { return nil }
-
-func (c *proxyCommandConn) Close() error {
-	var err error
-	c.once.Do(func() {
-		// Closing stdin signals EOF to the child (ssh -W exits cleanly).
-		if c.stdin != nil {
-			_ = c.stdin.Close()
-		}
-		if c.stdout != nil {
-			_ = c.stdout.Close()
-		}
-		if c.cmd == nil || c.cmd.Process == nil {
-			return
-		}
-		done := make(chan error, 1)
-		go func() { done <- c.cmd.Wait() }()
-		select {
-		case e := <-done:
-			// A proxy killed by us is an expected shutdown, not an error.
-			var exitErr *exec.ExitError
-			if !errors.As(e, &exitErr) {
-				err = e
-			}
-		case <-time.After(2 * time.Second):
-			_ = c.cmd.Process.Kill()
-			<-done
-		}
-	})
-	return err
-}
-
-// expandProxyCommand expands the OpenSSH tokens supported in ProxyCommand:
-// %h target hostname, %p port, %r remote user, %n original alias,
-// %C hostname:port:user, and %% a literal percent. strings.NewReplacer does
-// a single pass, so a %%h from config stays literal %h.
-func expandProxyCommand(command string, eff effectiveHost, hostName string) string {
-	r := strings.NewReplacer(
-		"%%", "%",
-		"%h", eff.hostname,
-		"%p", eff.port,
-		"%r", getUser(eff),
-		"%n", hostName,
-		"%C", net.JoinHostPort(eff.hostname, eff.port)+":"+getUser(eff),
-	)
-	return r.Replace(command)
-}
-
-// startProxyCommand launches command through a shell the same way OpenSSH
-// does (/bin/sh -c, or cmd.exe /c on Windows) and returns a net.Conn backed
-// by its stdin/stdout. It is a var so tests can exercise the dial path
-// without spawning a real process.
-var startProxyCommand = func(command string, eff effectiveHost, hostName string) (*proxyCommandConn, error) {
-	expanded := expandProxyCommand(command, eff, hostName)
-
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		shell := os.Getenv("COMSPEC")
-		if shell == "" {
-			shell = "cmd.exe"
-		}
-		cmd = exec.Command(shell, "/c", expanded)
-	} else {
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/sh"
-		}
-		cmd = exec.Command(shell, "-c", expanded)
-	}
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	stderr := &lockedBuffer{}
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, err
-	}
-	return &proxyCommandConn{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
-}
-
-// dialViaProxyCommand establishes the SSH client over an external
-// ProxyCommand. The child process is returned so the caller can keep it
-// alive for the whole SFTP session.
-func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConfig) (*ssh.Client, *proxyCommandConn, error) {
-	pc, err := startProxyCommand(eff.proxyCommand, eff, hostName)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to start ProxyCommand for %s: %w", hostName, err)
-	}
-
-	addr := net.JoinHostPort(eff.hostname, eff.port)
-	// NewClientConn has no Timeout of its own; a stalled proxy must not hang
-	// the TUI forever, so close the transport if the handshake runs long.
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	watchdog := time.AfterFunc(timeout, func() { _ = pc.Close() })
-
-	cc, chans, reqs, err := newSSHClientConn(pc, addr, cfg)
-	watchdog.Stop()
-	if err != nil {
-		detail := pc.stderr.String()
-		_ = pc.Close()
-		if detail != "" {
-			return nil, nil, fmt.Errorf("failed to connect to %s via ProxyCommand: %w (command output: %s)", addr, err, strings.TrimSpace(detail))
-		}
-		return nil, nil, fmt.Errorf("failed to connect to %s via ProxyCommand: %w", addr, err)
-	}
-	return newSSHClient(cc, chans, reqs), pc, nil
 }
 
 // PassphraseRequiredError is returned when an identity file is encrypted
@@ -723,39 +298,15 @@ func ConnectWithAuth(hostName, configFile, password, passphrase string) (*SFTPCl
 
 	addr := net.JoinHostPort(eff.hostname, eff.port)
 
-	// Proxy settings used to be ignored here: the direct ssh.Dial tried to
-	// reach the (often private) target address and failed on Windows with
-	// "connectex: No connection could be made...". Resolve the effective
-	// ProxyJump / ProxyCommand before dialing the final host. As in OpenSSH,
-	// ProxyJump wins when both are configured (ssh -G prints ProxyCommand as
-	// an expanded ProxyJump, so honoring both would dial twice).
-	var sshClient *ssh.Client
-	var jumpClients []*ssh.Client
-	var proxyCmd *proxyCommandConn
-
-	seen := map[string]bool{strings.ToLower(addr): true}
-	jumps, err := resolveJumpChain(eff.proxyJump, configFile, seen)
+	sshClient, err := sshDial("tcp", addr, sshConfig)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve ProxyJump for %s: %w", hostName, err)
-	}
-	switch {
-	case len(jumps) > 0:
-		sshClient, jumpClients, err = dialViaJumpHosts(jumps, addr, sshConfig, password, passphrase)
-	case normalizeProxyCommand(eff.proxyCommand) != "":
-		sshClient, proxyCmd, err = dialViaProxyCommand(eff, hostName, sshConfig)
-	default:
-		sshClient, err = sshDial("tcp", addr, sshConfig)
-	}
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to connect to %s: %w", addr, err)
 	}
 
 	return &SFTPClient{
-		sshClient:   sshClient,
-		jumpClients: jumpClients,
-		proxyCmd:    proxyCmd,
-		host:        config.SSHHost{Name: hostName, Hostname: eff.hostname, User: eff.user, Port: eff.port},
-		configFile:  configFile,
+		sshClient:  sshClient,
+		host:       config.SSHHost{Name: hostName, Hostname: eff.hostname, User: eff.user, Port: eff.port},
+		configFile: configFile,
 	}, nil
 }
 
@@ -1122,21 +673,6 @@ func (c *SFTPClient) Close() error {
 			err = e
 		}
 		c.sshClient = nil
-	}
-	// Jump hosts are only needed while the target connection is alive.
-	for _, jump := range c.jumpClients {
-		if e := jump.Close(); e != nil && err == nil {
-			err = e
-		}
-	}
-	c.jumpClients = nil
-	// Reap the ProxyCommand child last: closing it first would drop the SSH
-	// transport while sftp.Close() is still flushing.
-	if c.proxyCmd != nil {
-		if e := c.proxyCmd.Close(); e != nil && err == nil {
-			err = e
-		}
-		c.proxyCmd = nil
 	}
 	return err
 }

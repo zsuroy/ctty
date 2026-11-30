@@ -5,12 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Fixed
-
-- **🌐 SFTP now honors `ProxyJump` and `ProxyCommand` (issue #69)** — interactive SSH could reach a private host through a bastion, but the built-in SFTP client ignored both proxy settings and dialed the target address directly, failing on Windows with `connectex: No connection could be made...`. SFTP now resolves the effective `ProxyJump` chain (including nested and comma-separated jumps, `user@host:port` and bracketed IPv6), authenticating each hop with its own config and saved credential, keeping the bastion connections alive for the whole session and detecting loops. Hosts using `ProxyCommand` now run it through the system shell and tunnel the SSH handshake over its stdin/stdout, with `%h/%p/%r/%n/%C/%%` expansion, a handshake timeout and a child process that is reaped on disconnect. Both settings are read from `ssh -G` and ctty's own parser; `ProxyJump` wins when both are present, and hosts with neither keep the existing direct connection path.
-
 ## [1.4.2] - 2026-11-30
 
 ### Fixed
