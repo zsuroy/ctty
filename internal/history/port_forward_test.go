@@ -136,10 +136,7 @@ func TestPortForwardingHistoryPersistence(t *testing.T) {
 		history:     &ConnectionHistory{Connections: make(map[string]ConnectionInfo)},
 	}
 
-	err = hm2.loadHistory()
-	if err != nil {
-		t.Fatalf("Failed to load history: %v", err)
-	}
+	hm2.loadHistory()
 
 	// Verify the loaded configuration
 	config := hm2.GetPortForwardingConfig(hostName)

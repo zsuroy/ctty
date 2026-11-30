@@ -447,6 +447,17 @@ func (m *editFormModel) submitEditForm() tea.Cmd {
 		}
 
 		if err == nil {
+			// Migrate stored credentials for renamed aliases so saved
+			// passwords follow the host and no stale entry lingers under
+			// the old name. RenameHost no-ops for unchanged names and
+			// missing entries; a re-entered password below then wins.
+			if len(hostNames) == len(m.originalHosts) {
+				for i := range hostNames {
+					_ = credential.RenameHost(m.originalHosts[i], hostNames[i])
+				}
+			} else if len(hostNames) > 0 {
+				_ = credential.RenameHost(m.originalName, hostNames[0])
+			}
 			if password != "" {
 				for _, name := range hostNames {
 					_ = credential.SetPassword(name, password)

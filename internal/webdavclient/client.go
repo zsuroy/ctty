@@ -235,6 +235,22 @@ func (c *Client) Delete(remotePath string) error {
 	return c.c.RemoveAll(remotePath)
 }
 
+// Remove deletes a single file at remotePath, refusing directories so a
+// plain "rm" can never wipe a whole tree server-side; callers that intend
+// recursive deletion use Delete (rmdir).
+func (c *Client) Remove(remotePath string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	info, err := c.c.Stat(remotePath)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory; use rmdir to delete it recursively", remotePath)
+	}
+	return c.c.Remove(remotePath)
+}
+
 // Rename moves/renames remotePath to newPath.
 func (c *Client) Rename(remotePath, newPath string) error {
 	c.mu.Lock()

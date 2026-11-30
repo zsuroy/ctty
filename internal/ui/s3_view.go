@@ -160,12 +160,25 @@ func connectS3Cmd(site s3config.S3Site) tea.Cmd {
 	}
 }
 
+// s3ControlTimeout bounds S3 control-plane requests (list/delete/mkdir/rename)
+// initiated by the TUI. The shared http.Client has no deadline so large
+// transfers can run as long as their own context allows; without this bound a
+// stalled server would hang the UI forever.
+const s3ControlTimeout = 30 * time.Second
+
+// s3ControlCtx returns a bounded context for a control-plane request.
+func s3ControlCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), s3ControlTimeout)
+}
+
 func fetchS3EntriesCmd(client *s3client.Client, remotePath string) tea.Cmd {
 	return func() tea.Msg {
 		if client == nil {
 			return s3EntriesMsg{cwd: remotePath, err: errors.New("client disconnected")}
 		}
-		entries, err := client.List(context.Background(), remotePath)
+		ctx, cancel := s3ControlCtx()
+		defer cancel()
+		entries, err := client.List(ctx, remotePath)
 		return s3EntriesMsg{entries: entries, cwd: remotePath, err: err}
 	}
 }
@@ -763,11 +776,13 @@ func (m *s3FormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				client := m.client
 				remoteTarget := path.Join(m.cwd, e.Name)
 				return m, func() tea.Msg {
+					ctx, cancel := s3ControlCtx()
+					defer cancel()
 					var err error
 					if e.IsDir && m.cwd != "" {
-						err = client.DeletePrefix(context.Background(), remoteTarget)
+						err = client.DeletePrefix(ctx, remoteTarget)
 					} else {
-						err = client.Delete(context.Background(), remoteTarget)
+						err = client.Delete(ctx, remoteTarget)
 					}
 					return s3DeleteResultMsg{filename: e.Name, success: err == nil, err: err}
 				}
@@ -804,7 +819,9 @@ func (m *s3FormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		remoteTarget := path.Join(m.cwd, name)
 		client := m.client
 		return m, func() tea.Msg {
-			err := client.Mkdir(context.Background(), remoteTarget)
+			ctx, cancel := s3ControlCtx()
+			defer cancel()
+			err := client.Mkdir(ctx, remoteTarget)
 			return s3MkdirResultMsg{name: name, success: err == nil, err: err}
 		}
 	case tea.KeyEsc:
@@ -888,11 +905,13 @@ func (m *s3FormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			newPath := path.Join(m.cwd, newName)
 			client := m.client
 			return m, func() tea.Msg {
+				ctx, cancel := s3ControlCtx()
+				defer cancel()
 				var err error
 				if isDir {
-					err = client.RenamePrefix(context.Background(), oldPath, newPath)
+					err = client.RenamePrefix(ctx, oldPath, newPath)
 				} else {
-					err = client.Rename(context.Background(), oldPath, newPath)
+					err = client.Rename(ctx, oldPath, newPath)
 				}
 				return s3RenameResultMsg{oldName: oldName, newName: newName, success: err == nil, err: err}
 			}

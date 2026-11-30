@@ -116,6 +116,7 @@ func Probe(site s3config.S3Site, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
+	defer client.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -923,6 +924,10 @@ func (c *Client) UploadPath(ctx context.Context, localPath, remotePath string, o
 				return pErr
 			}
 			_ = resp.Body.Close()
+			// A rejected marker PUT (permissions, quota) must not look like success.
+			if resp.StatusCode >= 400 {
+				return fmt.Errorf("create directory marker %s failed: status %d", markerKey, resp.StatusCode)
+			}
 			return nil
 		}
 		return c.UploadWithProgressCtx(ctx, filePath, bucket, targetKey, onProgress)

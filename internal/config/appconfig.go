@@ -246,18 +246,12 @@ func SaveAppConfig(config *AppConfig) error {
 		return err
 	}
 
-	// Create config directory if it doesn't exist
-	configDir := filepath.Dir(configPath)
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(configPath, data, 0644)
+	return AtomicWriteFile(configPath, data, 0600)
 }
 
 // mergeWithDefaults ensures all required fields are set with defaults if missing
@@ -273,6 +267,8 @@ func mergeWithDefaults(config AppConfig) AppConfig {
 	}
 	config.FTPLayout = NormalizeFTPLayout(config.FTPLayout)
 	config.SFTPLayout = NormalizeSFTPLayout(config.SFTPLayout)
+	config.WebDAVLayout = NormalizeWebDAVLayout(config.WebDAVLayout)
+	config.S3Layout = NormalizeS3Layout(config.S3Layout)
 
 	return config
 }

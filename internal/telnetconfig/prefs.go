@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // TelnetPrefs are the persistent preferences for the in-app telnet
@@ -229,5 +231,5 @@ func SaveTelnetPrefs(p TelnetPrefs) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return config.AtomicWriteFile(path, data, 0600)
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // SerialDevice represents a saved serial connection configuration.
@@ -167,7 +169,7 @@ func Save(devices []SerialDevice) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Add appends a new serial device and saves.

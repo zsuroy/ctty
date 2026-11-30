@@ -1,10 +1,13 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
@@ -34,6 +37,9 @@ type ConnectionInfo struct {
 
 // HistoryManager manages the connection history
 type HistoryManager struct {
+	// mu guards history so concurrent record calls (for example the port
+	// forward path and the plain connect path) cannot race on the map.
+	mu          sync.Mutex
 	historyPath string
 	history     *ConnectionHistory
 }
@@ -58,21 +64,25 @@ func NewHistoryManager() (*HistoryManager, error) {
 		// In a production environment, you might want to log this properly
 	}
 
+	return newHistoryManagerAt(historyPath), nil
+}
+
+// newHistoryManagerAt builds a manager backed by historyPath.
+//
+// Loading never fails: a missing, empty or corrupted file simply means we start
+// with an empty history. Connection history is a convenience cache, so it must
+// never be able to break startup. It used to: an unreadable file surfaced as
+// "Warning: Could not initialize history manager: invalid character '}'
+// after top-level value" and silently disabled the feature for the session.
+func newHistoryManagerAt(historyPath string) *HistoryManager {
 	hm := &HistoryManager{
 		historyPath: historyPath,
 		history:     &ConnectionHistory{Connections: make(map[string]ConnectionInfo)},
 	}
 
-	// Load existing history if it exists
-	err = hm.loadHistory()
-	if err != nil {
-		// If file doesn't exist, that's okay - we'll create it when needed
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-	}
+	hm.loadHistory()
 
-	return hm, nil
+	return hm
 }
 
 // migrateOldHistoryFile migrates the old history file from ~/.ssh to ~/.config/ctty
@@ -101,8 +111,14 @@ func migrateOldHistoryFile(newHistoryPath string) error {
 		return err
 	}
 
+	// Never propagate a corrupted legacy file into the new location: it would
+	// only move the corruption forward and poison every future startup.
+	if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) {
+		return fmt.Errorf("skip migrating corrupted history file %s", oldHistoryPath)
+	}
+
 	// Write to new location
-	if err := os.WriteFile(newHistoryPath, data, 0644); err != nil {
+	if err := config.AtomicWriteFile(newHistoryPath, data, 0644); err != nil {
 		return err
 	}
 
@@ -115,55 +131,104 @@ func migrateOldHistoryFile(newHistoryPath string) error {
 	return nil
 }
 
-// loadHistory loads the connection history from the JSON file
-func (hm *HistoryManager) loadHistory() error {
+// loadHistory loads the connection history from the JSON file.
+//
+// A missing file is not an error. A file carrying trailing garbage after a
+// valid top-level object is salvaged and rewritten clean; that trailing junk is
+// exactly what a torn write looks like (a shorter write landing on top of a
+// longer one). Anything else unreadable is backed up next to the file so it can
+// be inspected, and we continue with an empty history.
+func (hm *HistoryManager) loadHistory() {
 	data, err := os.ReadFile(hm.historyPath)
 	if err != nil {
-		return err
+		return // Missing or unreadable file - start empty
 	}
 
-	return json.Unmarshal(data, hm.history)
+	if len(bytes.TrimSpace(data)) == 0 {
+		return
+	}
+
+	var loaded ConnectionHistory
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&loaded); err != nil {
+		hm.backupUnreadableFile(data)
+		return
+	}
+
+	if loaded.Connections == nil {
+		loaded.Connections = make(map[string]ConnectionInfo)
+	}
+	hm.history = &loaded
+
+	// Leftover bytes after the top-level value mean the file was damaged.
+	// Persist the salvaged version now so the junk does not survive restarts.
+	if rest := bytes.TrimSpace(data[dec.InputOffset():]); len(rest) > 0 {
+		_ = hm.saveHistory()
+	}
 }
 
-// saveHistory saves the connection history to the JSON file
-func (hm *HistoryManager) saveHistory() error {
-	// Ensure the directory exists
-	dir := filepath.Dir(hm.historyPath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
+// backupUnreadableFile keeps a copy of a corrupted history file for debugging.
+func (hm *HistoryManager) backupUnreadableFile(data []byte) {
+	backupPath := fmt.Sprintf("%s.corrupt-%d", hm.historyPath, time.Now().Unix())
+	_ = os.WriteFile(backupPath, data, 0600) // Best effort only
+}
 
+// saveHistory saves the connection history to the JSON file.
+func (hm *HistoryManager) saveHistory() error {
 	data, err := json.MarshalIndent(hm.history, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(hm.historyPath, data, 0600)
+	// Same temp-file + rename path used by every other ctty config file, so a
+	// crash or a concurrent writer can never leave a torn JSON file behind.
+	return config.AtomicWriteFile(hm.historyPath, data, 0600)
 }
 
 // RecordConnection records a new connection for the specified host
 func (hm *HistoryManager) RecordConnection(hostName string) error {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
+	hm.recordConnectionLocked(hostName, nil)
+
+	return hm.saveHistory()
+}
+
+// recordConnectionLocked updates the record for hostName. Callers must hold mu.
+func (hm *HistoryManager) recordConnectionLocked(hostName string, pf *PortForwardConfig) {
 	now := time.Now()
 
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		// Update existing connection
 		conn.LastConnect = now
 		conn.ConnectCount++
-		hm.history.Connections[hostName] = conn
-	} else {
-		// Create new connection record
-		hm.history.Connections[hostName] = ConnectionInfo{
-			HostName:     hostName,
-			LastConnect:  now,
-			ConnectCount: 1,
+		if pf != nil {
+			conn.PortForwarding = pf
 		}
+		hm.history.Connections[hostName] = conn
+		return
 	}
 
-	return hm.saveHistory()
+	// Create new connection record
+	hm.history.Connections[hostName] = ConnectionInfo{
+		HostName:       hostName,
+		LastConnect:    now,
+		ConnectCount:   1,
+		PortForwarding: pf,
+	}
 }
 
 // GetLastConnectionTime returns the last connection time for a host
 func (hm *HistoryManager) GetLastConnectionTime(hostName string) (time.Time, bool) {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
+	return hm.lastConnectionTimeLocked(hostName)
+}
+
+// lastConnectionTimeLocked is the lock-free body of GetLastConnectionTime.
+func (hm *HistoryManager) lastConnectionTimeLocked(hostName string) (time.Time, bool) {
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.LastConnect, true
 	}
@@ -172,6 +237,14 @@ func (hm *HistoryManager) GetLastConnectionTime(hostName string) (time.Time, boo
 
 // GetConnectionCount returns the total number of connections for a host
 func (hm *HistoryManager) GetConnectionCount(hostName string) int {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
+	return hm.connectionCountLocked(hostName)
+}
+
+// connectionCountLocked is the lock-free body of GetConnectionCount.
+func (hm *HistoryManager) connectionCountLocked(hostName string) int {
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.ConnectCount
 	}
@@ -180,12 +253,15 @@ func (hm *HistoryManager) GetConnectionCount(hostName string) int {
 
 // SortHostsByLastUsed sorts hosts by their last connection time (most recent first)
 func (hm *HistoryManager) SortHostsByLastUsed(hosts []config.SSHHost) []config.SSHHost {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	sorted := make([]config.SSHHost, len(hosts))
 	copy(sorted, hosts)
 
 	sort.Slice(sorted, func(i, j int) bool {
-		timeI, existsI := hm.GetLastConnectionTime(sorted[i].Name)
-		timeJ, existsJ := hm.GetLastConnectionTime(sorted[j].Name)
+		timeI, existsI := hm.lastConnectionTimeLocked(sorted[i].Name)
+		timeJ, existsJ := hm.lastConnectionTimeLocked(sorted[j].Name)
 
 		// If both have history, sort by most recent first
 		if existsI && existsJ {
@@ -209,12 +285,15 @@ func (hm *HistoryManager) SortHostsByLastUsed(hosts []config.SSHHost) []config.S
 
 // SortHostsByMostUsed sorts hosts by their connection count (most used first)
 func (hm *HistoryManager) SortHostsByMostUsed(hosts []config.SSHHost) []config.SSHHost {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	sorted := make([]config.SSHHost, len(hosts))
 	copy(sorted, hosts)
 
 	sort.Slice(sorted, func(i, j int) bool {
-		countI := hm.GetConnectionCount(sorted[i].Name)
-		countJ := hm.GetConnectionCount(sorted[j].Name)
+		countI := hm.connectionCountLocked(sorted[i].Name)
+		countJ := hm.connectionCountLocked(sorted[j].Name)
 
 		// If counts are different, sort by count (highest first)
 		if countI != countJ {
@@ -222,8 +301,8 @@ func (hm *HistoryManager) SortHostsByMostUsed(hosts []config.SSHHost) []config.S
 		}
 
 		// If counts are equal, sort by most recent
-		timeI, existsI := hm.GetLastConnectionTime(sorted[i].Name)
-		timeJ, existsJ := hm.GetLastConnectionTime(sorted[j].Name)
+		timeI, existsI := hm.lastConnectionTimeLocked(sorted[i].Name)
+		timeJ, existsJ := hm.lastConnectionTimeLocked(sorted[j].Name)
 
 		if existsI && existsJ {
 			return timeI.After(timeJ)
@@ -238,6 +317,9 @@ func (hm *HistoryManager) SortHostsByMostUsed(hosts []config.SSHHost) []config.S
 
 // CleanupOldEntries removes connection history for hosts that no longer exist
 func (hm *HistoryManager) CleanupOldEntries(currentHosts []config.SSHHost) error {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	// Create a set of current host names
 	currentHostNames := make(map[string]bool)
 	for _, host := range currentHosts {
@@ -256,6 +338,9 @@ func (hm *HistoryManager) CleanupOldEntries(currentHosts []config.SSHHost) error
 
 // GetAllConnectionsInfo returns all connection information sorted by last connection time
 func (hm *HistoryManager) GetAllConnectionsInfo() []ConnectionInfo {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	var connections []ConnectionInfo
 	for _, conn := range hm.history.Connections {
 		connections = append(connections, conn)
@@ -270,7 +355,8 @@ func (hm *HistoryManager) GetAllConnectionsInfo() []ConnectionInfo {
 
 // RecordPortForwarding saves port forwarding configuration for a host
 func (hm *HistoryManager) RecordPortForwarding(hostName, forwardType, localPort, remoteHost, remotePort, bindAddress string) error {
-	now := time.Now()
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
 
 	portForwardConfig := &PortForwardConfig{
 		Type:        forwardType,
@@ -280,27 +366,16 @@ func (hm *HistoryManager) RecordPortForwarding(hostName, forwardType, localPort,
 		BindAddress: bindAddress,
 	}
 
-	if conn, exists := hm.history.Connections[hostName]; exists {
-		// Update existing connection
-		conn.LastConnect = now
-		conn.ConnectCount++
-		conn.PortForwarding = portForwardConfig
-		hm.history.Connections[hostName] = conn
-	} else {
-		// Create new connection record
-		hm.history.Connections[hostName] = ConnectionInfo{
-			HostName:       hostName,
-			LastConnect:    now,
-			ConnectCount:   1,
-			PortForwarding: portForwardConfig,
-		}
-	}
+	hm.recordConnectionLocked(hostName, portForwardConfig)
 
 	return hm.saveHistory()
 }
 
 // GetPortForwardingConfig retrieves the last used port forwarding configuration for a host
 func (hm *HistoryManager) GetPortForwardingConfig(hostName string) *PortForwardConfig {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.PortForwarding
 	}

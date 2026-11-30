@@ -121,7 +121,11 @@ type telnetMonitorModel struct {
 	// buffers flush together so HEX stays byte-exact while ASCII can render
 	// the server's colour codes without leaking control text into the pane.
 	pendingView []byte
-	ansiFilter  telnetAnsiFilter
+	// pendingVisible caches the display width of pendingView (SGR codes are
+	// zero-width). consumeRxByte used to rescan the whole buffer for every
+	// received byte, making a single long line cost O(n²).
+	pendingVisible int
+	ansiFilter     telnetAnsiFilter
 	// pendingCR remembers that the last received byte was a bare CR, so the
 	// next byte decides whether it was half of a CRLF or a line break on its
 	// own. It lives across reads because a chunk can end right between them.
@@ -643,6 +647,7 @@ func (m *telnetMonitorModel) updateKeys(key tea.KeyMsg) (*telnetMonitorModel, te
 		m.rxEntries = nil
 		m.pendingBytes = nil
 		m.pendingView = nil
+		m.pendingVisible = 0
 		m.ansiFilter.reset()
 		m.pendingCR = false
 		m.pendingAt = time.Time{}
@@ -1283,6 +1288,7 @@ func (m *telnetMonitorModel) updateSettings(key tea.KeyMsg) (*telnetMonitorModel
 		m.ansiFilter.keepSGR = m.ansiColor
 		m.refreshAnsiViews()
 		m.pendingView = telnetFilterAnsiBytes(m.pendingBytes, m.ansiColor)
+		m.pendingVisible = telnetVisibleLen(m.pendingView)
 		m.hexAscii, m.hexSend = false, false
 		m.syncSendPrompt()
 		m.showTime = p.ShowTime
@@ -2322,6 +2328,7 @@ func (m *telnetMonitorModel) appendTxLine(label string, payload, suffix []byte) 
 		asciiTrim: trim,
 	}
 	m.addEntry(e)
+	m.refreshRxContent()
 }
 
 // sendCurrent handles a manual Enter. It always sends whatever is in the
@@ -2612,8 +2619,14 @@ func (m *telnetMonitorModel) consumeRxByte(b byte, budget int) {
 		}
 	}
 	m.markPending()
+	viewBefore := len(m.pendingView)
 	m.pendingBytes = append(m.pendingBytes, b)
 	m.pendingView = append(m.pendingView, b)
+	// feed emits either a single byte or one complete SGR sequence, so the
+	// appended run is zero-width exactly when it parses as a full sequence.
+	if seq := telnetSGRSeqLen(m.pendingView[viewBefore:]); seq != len(m.pendingView)-viewBefore {
+		m.pendingVisible += len(m.pendingView) - viewBefore
+	}
 	if b == '\n' {
 		m.flushRxLine()
 		return
@@ -2622,7 +2635,7 @@ func (m *telnetMonitorModel) consumeRxByte(b byte, budget int) {
 		m.pendingCR = true
 		return
 	}
-	visible := telnetVisibleLen(m.pendingView)
+	visible := m.pendingVisible
 	switch {
 	case m.hexAscii:
 		if visible >= 8 {
@@ -3075,13 +3088,16 @@ func (m *telnetMonitorModel) flushRxLine() {
 	}
 	m.pendingBytes = nil
 	m.pendingView = nil
+	m.pendingVisible = 0
 	m.pendingCR = false
 	m.pendingAt = time.Time{}
 	m.addEntry(e)
 }
 
-// addEntry stores the raw entry and its rendered lines, caps both at
-// maxLines, then refreshes the pane.
+// addEntry stores the raw entry and its rendered lines, capped at maxLines.
+// It does not refresh the pane: appendRx refreshes once per received chunk
+// and writePayload after the TX echo, so a burst of N lines costs one full
+// repaint instead of N+1.
 func (m *telnetMonitorModel) addEntry(e telnetRxEntry) {
 	m.rxEntries = append(m.rxEntries, e)
 	if len(m.rxEntries) > m.maxLines {
@@ -3091,7 +3107,6 @@ func (m *telnetMonitorModel) addEntry(e telnetRxEntry) {
 	if len(m.rxLines) > m.maxLines {
 		m.rxLines = m.rxLines[len(m.rxLines)-m.maxLines:]
 	}
-	m.refreshRxContent()
 }
 
 // rebuildRx re-renders every stored entry under the current view mode. This

@@ -13,8 +13,11 @@ func TestBackupAndRestorePlain(t *testing.T) {
 	configDir := filepath.Join(tmpDir, "ctty_config")
 	_ = os.MkdirAll(configDir, 0700)
 
-	// Create some dummy config files
-	_ = os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(`{"lang":"zh","theme":"default"}`), 0600)
+	// Create some dummy config files using the real file names written by
+	// each package (regression guard: the manifest used to list settings.json
+	// and history.json, which no package ever writes).
+	_ = os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{"lang":"zh","theme":"default"}`), 0600)
+	_ = os.WriteFile(filepath.Join(configDir, "ctty_history.json"), []byte(`{"connections":{}}`), 0600)
 	_ = os.WriteFile(filepath.Join(configDir, "snippets.json"), []byte(`[{"name":"test","command":"ls"}]`), 0600)
 
 	backupFile := filepath.Join(tmpDir, "test-backup.tar.gz")
@@ -42,13 +45,17 @@ func TestBackupAndRestorePlain(t *testing.T) {
 		t.Fatalf("RestoreBackup: %v", err)
 	}
 
-	if len(restRes.RestoredFiles) != 2 {
-		t.Fatalf("expected 2 restored files, got %d (%v)", len(restRes.RestoredFiles), restRes.RestoredFiles)
+	if len(restRes.RestoredFiles) != 3 {
+		t.Fatalf("expected 3 restored files, got %d (%v)", len(restRes.RestoredFiles), restRes.RestoredFiles)
 	}
 
-	restoredSettings, err := os.ReadFile(filepath.Join(restoreDir, "settings.json"))
-	if err != nil || !strings.Contains(string(restoredSettings), "zh") {
-		t.Fatalf("restored settings invalid: %v, content=%s", err, string(restoredSettings))
+	restoredConfig, err := os.ReadFile(filepath.Join(restoreDir, "config.json"))
+	if err != nil || !strings.Contains(string(restoredConfig), "zh") {
+		t.Fatalf("restored config invalid: %v, content=%s", err, string(restoredConfig))
+	}
+	restoredHistory, err := os.ReadFile(filepath.Join(restoreDir, "ctty_history.json"))
+	if err != nil || !strings.Contains(string(restoredHistory), "connections") {
+		t.Fatalf("restored history invalid: %v, content=%s", err, string(restoredHistory))
 	}
 }
 
@@ -57,7 +64,7 @@ func TestBackupAndRestoreEncrypted(t *testing.T) {
 	configDir := filepath.Join(tmpDir, "ctty_config")
 	_ = os.MkdirAll(configDir, 0700)
 
-	_ = os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(`{"lang":"en"}`), 0600)
+	_ = os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{"lang":"en"}`), 0600)
 
 	backupFile := filepath.Join(tmpDir, "test-backup.ctty")
 	passphrase := "super-secure-passphrase-123"
@@ -108,7 +115,7 @@ func TestBackupAndRestoreEncrypted(t *testing.T) {
 		t.Fatalf("expected 1 restored file, got %d", len(restRes.RestoredFiles))
 	}
 
-	content, err := os.ReadFile(filepath.Join(restoreDir, "settings.json"))
+	content, err := os.ReadFile(filepath.Join(restoreDir, "config.json"))
 	if err != nil || !strings.Contains(string(content), "en") {
 		t.Fatalf("restored content mismatch: %v, %s", err, string(content))
 	}

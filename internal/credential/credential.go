@@ -163,13 +163,10 @@ func (s *CredentialStore) load() error {
 	return nil
 }
 
-// save writes the credentials file to disk with 0600 permissions.
+// save writes the credentials file to disk atomically (tmp + rename in the
+// same directory) with 0600 permissions, so an interrupted process can never
+// leave a truncated vault behind.
 func (s *CredentialStore) save() error {
-	dir := filepath.Dir(s.filePath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-
 	list := make([]Credential, 0, len(s.credentials))
 	for _, c := range s.credentials {
 		list = append(list, c)
@@ -180,7 +177,7 @@ func (s *CredentialStore) save() error {
 		return err
 	}
 
-	return os.WriteFile(s.filePath, data, 0600)
+	return config.AtomicWriteFile(s.filePath, data, 0600)
 }
 
 // ResetStoreForTest drops the cached singleton so tests can re-point the
