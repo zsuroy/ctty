@@ -24,6 +24,7 @@ type settingsFormModel struct {
 	appConfig config.AppConfig
 	form      *huh.Form
 	viewport  viewport.Model
+	err       string
 
 	langVal         string
 	themeVal        string
@@ -369,7 +370,11 @@ func (m *settingsFormModel) saveSettings() tea.Cmd {
 		m.appConfig.SerialStartMode = config.NormalizeSerialStartMode(m.serialModeVal)
 		m.appConfig.TelnetStartMode = config.NormalizeTelnetStartMode(m.telnetModeVal)
 
-		_ = config.SaveAppConfig(&m.appConfig)
+		if err := config.SaveAppConfig(&m.appConfig); err != nil {
+			m.err = err.Error()
+			return nil
+		}
+		m.err = ""
 		i18n.Init(m.appConfig.Language)
 		m.saved = true
 
@@ -403,7 +408,13 @@ func (m *settingsFormModel) View() string {
 	}
 	header := m.styles.Header.Width(innerW).Render(i18n.T("settings.title"))
 
-	help := m.styles.HelpText.Width(innerW).Render(i18n.T("settings.help"))
+	helpText := i18n.T("settings.help")
+	helpStyle := m.styles.HelpText
+	if m.err != "" {
+		helpText = "❌ " + m.err
+		helpStyle = m.styles.ErrorText
+	}
+	help := helpStyle.Width(innerW).Render(helpText)
 
 	frameH := container.GetVerticalFrameSize()
 	headerH := lipgloss.Height(header)

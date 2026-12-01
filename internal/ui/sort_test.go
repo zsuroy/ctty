@@ -76,3 +76,33 @@ func TestSortCycling(t *testing.T) {
 		t.Errorf("Expected SortByName after 4th 's', got %v", m.sortMode)
 	}
 }
+
+func TestSortModeKeyRoundTrip(t *testing.T) {
+	for _, mode := range []SortMode{SortByName, SortByHostname, SortByTags, SortByLastUsed} {
+		if got := ParseSortMode(mode.Key()); got != mode {
+			t.Errorf("ParseSortMode(%q) = %v, want %v", mode.Key(), got, mode)
+		}
+	}
+	if got := ParseSortMode(""); got != SortByName {
+		t.Errorf("empty key should default to SortByName, got %v", got)
+	}
+}
+
+func TestFilterHostsByConnectionDetails(t *testing.T) {
+	m := createTestModel()
+	m.hosts = []config.SSHHost{
+		{Name: "alpha", Hostname: "a.example.com", Port: "2222"},
+		{Name: "beta", Hostname: "b.example.com", ProxyJump: "bastion.example"},
+		{Name: "gamma", Hostname: "c.example.com", Identity: "/keys/gamma_ed25519"},
+	}
+	for _, tc := range []struct{ query, want string }{
+		{"2222", "alpha"},
+		{"bastion", "beta"},
+		{"gamma_ed25519", "gamma"},
+	} {
+		got := m.filterHosts(tc.query)
+		if len(got) != 1 || got[0].Name != tc.want {
+			t.Errorf("filterHosts(%q) = %v, want only %s", tc.query, got, tc.want)
+		}
+	}
+}

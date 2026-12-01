@@ -758,7 +758,9 @@ func (m *webdavFormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cm
 				p := m.pendingLocalPath
 				m.pendingLocalPath = ""
 				m.localOp = false
-				_ = os.RemoveAll(p)
+				if err := os.RemoveAll(p); err != nil {
+					return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.delete_failed"), err))
+				}
 				m.refreshLocal()
 				m.setStatus(fmt.Sprintf(i18n.T("webdav.delete_success"), filepath.Base(p)))
 				return m, nil
@@ -797,8 +799,8 @@ func (m *webdavFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cm
 	case tea.KeyEsc:
 		return m, func() tea.Msg { return webdavDoneMsg{} }
 	case tea.KeyBackspace:
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 	case tea.KeyRunes:
 		m.inputBuffer += string(msg.Runes)
@@ -817,7 +819,9 @@ func (m *webdavFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		}
 		if m.localOp {
 			m.localOp = false
-			_ = os.MkdirAll(filepath.Join(m.localCwd, name), 0755)
+			if err := os.MkdirAll(filepath.Join(m.localCwd, name), 0755); err != nil {
+				return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.mkdir_failed"), err))
+			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.dir_created"), name))
 			return m, nil
@@ -834,8 +838,8 @@ func (m *webdavFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		m.localOp = false
 		return m, nil
 	case tea.KeyBackspace:
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 	case tea.KeyRunes:
 		m.inputBuffer += string(msg.Runes)
@@ -857,7 +861,9 @@ func (m *webdavFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			m.pendingLocalPath = ""
 			m.localOp = false
 			dest := filepath.Join(filepath.Dir(p), newName)
-			_ = os.Rename(p, dest)
+			if err := os.Rename(p, dest); err != nil {
+				return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_failed"), err))
+			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_success"), filepath.Base(p), newName))
 			return m, nil
@@ -881,8 +887,8 @@ func (m *webdavFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.localOp = false
 		return m, nil
 	case tea.KeyBackspace:
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 	case tea.KeyRunes:
 		m.inputBuffer += string(msg.Runes)

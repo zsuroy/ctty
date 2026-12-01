@@ -3,6 +3,7 @@ package sftpconfig
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -136,6 +137,14 @@ func (w *sftpWrapper) Rename(oldPath, newPath string) error {
 
 func (w *sftpWrapper) RealPath(path string) (string, error) {
 	return w.client.RealPath(path)
+}
+
+func (w *sftpWrapper) Chmod(path string, mode os.FileMode) error {
+	return w.client.Chmod(path, mode)
+}
+
+func (w *sftpWrapper) Chtimes(path string, atime, mtime time.Time) error {
+	return w.client.Chtimes(path, atime, mtime)
 }
 
 func (w *sftpWrapper) Close() error {

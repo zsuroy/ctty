@@ -94,6 +94,20 @@ func TestAnswerDOSGAAccepted(t *testing.T) {
 	expectReply(t, conn.out, []byte{iacIAC, iacWILL, optSGA}, "DO SGA")
 }
 
+func TestAnswerDONAWSAccepted(t *testing.T) {
+	conn := newChanConn()
+	p := &parser{reply: conn}
+	p.answer(iacDO, optNAWS)
+	expectReply(t, conn.out, []byte{iacIAC, iacWILL, optNAWS}, "DO NAWS")
+}
+
+func TestAnswerWILLNAWSRefused(t *testing.T) {
+	conn := newChanConn()
+	p := &parser{reply: conn}
+	p.answer(iacWILL, optNAWS)
+	expectReply(t, conn.out, []byte{iacIAC, iacDONT, optNAWS}, "WILL NAWS")
+}
+
 func TestAnswerDOUnknownRefused(t *testing.T) {
 	conn := newChanConn()
 	p := &parser{reply: conn}

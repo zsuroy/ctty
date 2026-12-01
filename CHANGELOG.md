@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **💾 Host-list sort order is now remembered** — pressing `s`/`r`/`n` used to reset to name sorting on the next launch; the choice is now saved in `config.json`. Search also matches port, `ProxyJump`, `ProxyCommand`, identity file and remote command, not just name/hostname/user/tags.
+
 ### Fixed
 
 - **🔑 SFTP now respects `StrictHostKeyChecking` and `UserKnownHostsFile`** — the built-in client used to ignore both and always trust-on-first-use into a hardcoded `~/.ssh/known_hosts`, even for hosts configured with `StrictHostKeyChecking yes`. It now reads the effective values from `ssh -G` (and ctty's own parser as a fallback), supports multiple known-hosts files, and honors `yes` (reject unknown keys, never write) and `no`/`off` (skip verification). OpenSSH's default `ask` keeps the existing TOFU behavior because a TUI cannot prompt.
@@ -14,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **🌐 A failed bastion connection no longer looks like a bad password** — when the jump host or `ProxyCommand` failed, the SFTP error page asked for the target's password, so the retry failed again and the same error appeared twice. Proxy setup failures are now reported once on the error page, and a jump host's auth failure is shortened to a hint about its own saved credentials instead of the raw `unable to authenticate` chain.
 - **⚡ Telnet assistant no longer races on terminal resize** — `SetSize` (UI goroutine) and `Feed` (read goroutine) could update and read the NAWS window size concurrently. The dimensions are now stored atomically.
 - **✅ Test suite is green on Windows** — six tests failed or hung because they assumed Unix path separators, `XDG_CONFIG_HOME` isolation and Unix file modes; the shell-completion tests deadlocked by writing to an undrained pipe. All are test-only fixes; `go test ./cmd/...` now finishes in ~1s instead of timing out after 580s.
+- **📺 Telnet window-size negotiation is no longer refused** — the client answered `WONT NAWS` to the server's `DO NAWS`, so compliant servers never sent `SB NAWS` and the NAWS reporting code (including the recent resize-race fix) never ran. It now accepts `DO NAWS` while still refusing `WILL NAWS`.
+- **⌫ Backspace no longer corrupts non-ASCII passwords** — the FTP, WebDAV and S3 password fields cut UTF-8 bytes instead of runes, so a Chinese or emoji password silently failed authentication. The other text fields already did this correctly.
+- **📁 WebDAV/S3 local file operations no longer report false success** — failed `RemoveAll` / `MkdirAll` / `Rename` calls were discarded and a success toast was shown anyway; the real error is now displayed.
+- **⚠️ Failed settings and host edits are no longer silent** — a failed `config.json` save used to report "Settings saved", and failed delete/move/edit operations quietly returned to the host list. Errors now stay visible in the form or as a transient banner.
+- **🛑 Cancelling an SFTP transfer can no longer hang the browser** — transfers held the client mutex across blocking network IO and only checked cancellation between reads, so both the cancel function and `Close()` waited on a stalled server. Cancellation now closes the SFTP subsystem to wake blocked reads, then recreates it for the next operation.
+- **📦 SFTP transfers are atomic and preserve metadata** — downloads and uploads write to a temporary sibling path and rename on success, so an interrupted transfer no longer leaves a truncated file. Remote mode and modification time are applied where available.
+- **🛟 A damaged `config.json` is backed up instead of silently wiping preferences** — a torn or hand-edited file is copied to `config.json.corrupt-<timestamp>`, replaced with clean defaults, and reported in the TUI instead of only on stderr.
 
 ## [1.4.2] - 2026-11-30
 

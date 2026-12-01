@@ -405,12 +405,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case moveFormSubmitMsg:
 		if msg.err != nil {
-			// En cas d'erreur, on pourrait afficher une notification ou retourner à la liste
-			// Pour l'instant, on retourne simplement à la liste
 			m.viewMode = ViewList
 			m.moveForm = nil
 			m.table.Focus()
-			return m, nil
+			return m, m.flashError(msg.err)
 		} else {
 			// Success: refresh hosts and return to list view
 			var hosts []config.SSHHost
@@ -475,11 +473,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Switch from info to edit mode
 		editForm, err := NewEditForm(msg.hostName, m.styles, m.width, m.height, m.configFile)
 		if err != nil {
-			// Handle error - could show in UI, for now just go back to list
 			m.viewMode = ViewList
 			m.infoForm = nil
 			m.table.Focus()
-			return m, nil
+			return m, m.flashError(err)
 		}
 		m.editForm = editForm
 		m.infoForm = nil
@@ -1625,8 +1622,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
 				editForm, err := NewEditForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
-					// Handle error - could show in UI
-					return m, nil
+					return m, m.flashError(err)
 				}
 				m.editForm = editForm
 				m.viewMode = ViewEdit
@@ -1662,8 +1658,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
 				infoForm, err := NewInfoForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
-					// Handle error - could show in UI
-					return m, nil
+					return m, m.flashError(err)
 				}
 				m.infoForm = infoForm
 				m.viewMode = ViewInfo
@@ -1902,6 +1897,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode && !m.deleteMode {
 			// Cycle through all sort modes (Name -> Hostname -> Tags -> Last Login)
 			m.sortMode = (m.sortMode + 1) % NumSortModes
+			m.persistSortMode()
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -1911,6 +1907,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode && !m.deleteMode {
 			// Switch to sort by recent (last used)
 			m.sortMode = SortByLastUsed
+			m.persistSortMode()
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -1926,6 +1923,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode {
 			// Switch to sort by name
 			m.sortMode = SortByName
+			m.persistSortMode()
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -2014,7 +2012,7 @@ func (m Model) confirmDeleteHost() (tea.Model, tea.Cmd) {
 		m.deleteMode = false
 		m.deleteHost = nil
 		m.table.Focus()
-		return m, nil
+		return m, m.flashError(err)
 	}
 
 	// Refresh the hosts list.

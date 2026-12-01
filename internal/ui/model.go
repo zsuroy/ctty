@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
@@ -27,6 +28,34 @@ const (
 	SortByLastUsed
 	NumSortModes
 )
+
+// Key returns a stable, locale-independent identifier for persistence.
+func (s SortMode) Key() string {
+	switch s {
+	case SortByHostname:
+		return "hostname"
+	case SortByTags:
+		return "tags"
+	case SortByLastUsed:
+		return "last_used"
+	default:
+		return "name"
+	}
+}
+
+// ParseSortMode maps a stored key back to a mode, defaulting to name.
+func ParseSortMode(key string) SortMode {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "hostname":
+		return SortByHostname
+	case "tags":
+		return SortByTags
+	case "last_used", "recent", "last_login":
+		return SortByLastUsed
+	default:
+		return SortByName
+	}
+}
 
 func (s SortMode) String() string {
 	switch s {
@@ -296,6 +325,25 @@ func (m Model) startPingSelectedCmd() tea.Cmd {
 func (m *Model) setStatus(msg string) {
 	m.statusMessage = msg
 	m.statusExpiry = time.Now().Add(3 * time.Second)
+}
+
+// flashError shows a transient error banner for three seconds.
+func (m *Model) flashError(err error) tea.Cmd {
+	m.errorMessage = err.Error()
+	m.showingError = true
+	return func() tea.Msg {
+		time.Sleep(3 * time.Second)
+		return errorMsg("clear")
+	}
+}
+
+// persistSortMode saves the current host-list ordering as a preference.
+func (m *Model) persistSortMode() {
+	if m.appConfig == nil {
+		return
+	}
+	m.appConfig.SortMode = m.sortMode.Key()
+	_ = config.SaveAppConfig(m.appConfig)
 }
 
 // statusActive returns true if the status notification is currently active.

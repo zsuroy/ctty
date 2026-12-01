@@ -91,7 +91,8 @@ func hostHasTag(host config.SSHHost, targetTag string) bool {
 	return false
 }
 
-// filterHosts filters hosts according to the search query (name, hostname, user, or tags)
+// filterHosts filters hosts by name, hostname, user, tags and connection details
+// (port, ProxyJump, ProxyCommand, identity and remote command).
 func (m Model) filterHosts(query string) []config.SSHHost {
 	var base []config.SSHHost
 	if m.selectedTag != "" {
@@ -129,6 +130,18 @@ func (m Model) filterHosts(query string) []config.SSHHost {
 			// Match User
 			if !isMatch && (strings.Contains(strings.ToLower(host.User), wordLower) || strings.Contains(strings.ToLower(host.User), cleanWord)) {
 				isMatch = true
+			}
+			// Match connection details: port, jump host, key and remote command.
+			if !isMatch {
+				for _, field := range []string{
+					host.Port, host.ProxyJump, host.ProxyCommand,
+					host.Identity, host.IdentityAgent, host.RemoteCommand,
+				} {
+					if strings.Contains(strings.ToLower(field), wordLower) {
+						isMatch = true
+						break
+					}
+				}
 			}
 			// Match Tags
 			if !isMatch {

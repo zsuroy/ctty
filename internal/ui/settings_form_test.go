@@ -91,6 +91,15 @@ func TestSettingsFormCancel(t *testing.T) {
 	}
 }
 
+func TestSettingsFormShowsSaveError(t *testing.T) {
+	f := NewSettingsForm(NewStyles(80), 80, 24, &config.AppConfig{})
+	f.err = "disk full"
+	view := f.View()
+	if !strings.Contains(view, "disk full") {
+		t.Fatalf("expected save error in settings view, got %q", view)
+	}
+}
+
 func TestSettingsFormSave(t *testing.T) {
 	cfg := &config.AppConfig{}
 	f := NewSettingsForm(NewStyles(80), 80, 24, cfg)

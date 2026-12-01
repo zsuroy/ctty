@@ -402,8 +402,8 @@ func (m *ftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		_ = ftpcred.SetPassword(m.siteName, m.password)
 		return m, m.connectCmd(m.password)
 	case "backspace":
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 		return m, nil
 	default:
