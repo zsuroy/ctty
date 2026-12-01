@@ -3,6 +3,7 @@ package telnetconfig
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -114,8 +115,13 @@ func TestSaveFilePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Fatalf("config perms = %o, want 600", perm)
+	// Windows reports every writable file as 0666; only Unix can express 0600.
+	want := os.FileMode(0600)
+	if runtime.GOOS == "windows" {
+		want = 0666
+	}
+	if perm := info.Mode().Perm(); perm != want {
+		t.Fatalf("config perms = %o, want %o", perm, want)
 	}
 }
 

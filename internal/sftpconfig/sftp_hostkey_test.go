@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -55,8 +56,13 @@ func TestAcceptNewHostKeyCallbackRecordsAndVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("known_hosts permissions = %o, want 600", got)
+	// Windows reports every writable file as 0666; only Unix can express 0600.
+	wantPerm := os.FileMode(0o600)
+	if runtime.GOOS == "windows" {
+		wantPerm = 0o666
+	}
+	if got := info.Mode().Perm(); got != wantPerm {
+		t.Fatalf("known_hosts permissions = %o, want %o", got, wantPerm)
 	}
 
 	reloaded, err := acceptNewHostKeyCallback(path)

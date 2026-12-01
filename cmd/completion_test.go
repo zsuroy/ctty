@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,43 @@ import (
 
 	"github.com/spf13/cobra"
 )
+
+// runCompletionCapture runs a completion subcommand and returns what it
+// printed to stdout. The pipe must be drained concurrently: generated
+// completion scripts are larger than the OS anonymous-pipe buffer, so
+// writing blocks until someone reads. Reading only after Execute returns
+// deadlocks (the writer never finishes, so Execute never returns).
+func runCompletionCapture(t *testing.T, shell string) string {
+	t.Helper()
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	var buf bytes.Buffer
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&buf, r)
+		readDone <- err
+	}()
+
+	RootCmd.SetArgs([]string{"completion", shell})
+	executeErr := RootCmd.Execute()
+
+	_ = w.Close()
+	os.Stdout = oldStdout
+	if err := <-readDone; err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+
+	if executeErr != nil {
+		t.Fatalf("completion %s: %v", shell, executeErr)
+	}
+	return buf.String()
+}
 
 func TestCompletionCommand(t *testing.T) {
 	if completionCmd.Use != "completion [bash|zsh|fish|powershell]" {
@@ -49,96 +87,28 @@ func TestCompletionCommandRegistered(t *testing.T) {
 }
 
 func TestCompletionBashOutput(t *testing.T) {
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	RootCmd.SetArgs([]string{"completion", "bash"})
-	err := RootCmd.Execute()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	if err != nil {
-		t.Errorf("Expected no error for bash completion, got %v", err)
-	}
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
+	output := runCompletionCapture(t, "bash")
 	if !strings.Contains(output, "bash completion") || !strings.Contains(output, "ctty") {
 		t.Error("Bash completion output should contain bash completion markers and ctty")
 	}
 }
 
 func TestCompletionZshOutput(t *testing.T) {
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	RootCmd.SetArgs([]string{"completion", "zsh"})
-	err := RootCmd.Execute()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	if err != nil {
-		t.Errorf("Expected no error for zsh completion, got %v", err)
-	}
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
+	output := runCompletionCapture(t, "zsh")
 	if !strings.Contains(output, "compdef") || !strings.Contains(output, "ctty") {
 		t.Error("Zsh completion output should contain compdef and ctty")
 	}
 }
 
 func TestCompletionFishOutput(t *testing.T) {
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	RootCmd.SetArgs([]string{"completion", "fish"})
-	err := RootCmd.Execute()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	if err != nil {
-		t.Errorf("Expected no error for fish completion, got %v", err)
-	}
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
+	output := runCompletionCapture(t, "fish")
 	if !strings.Contains(output, "complete") || !strings.Contains(output, "ctty") {
 		t.Error("Fish completion output should contain complete command and ctty")
 	}
 }
 
 func TestCompletionPowershellOutput(t *testing.T) {
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	RootCmd.SetArgs([]string{"completion", "powershell"})
-	err := RootCmd.Execute()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	if err != nil {
-		t.Errorf("Expected no error for powershell completion, got %v", err)
-	}
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	output := buf.String()
-
+	output := runCompletionCapture(t, "powershell")
 	if !strings.Contains(output, "Register-ArgumentCompleter") || !strings.Contains(output, "ctty") {
 		t.Error("PowerShell completion output should contain Register-ArgumentCompleter and ctty")
 	}

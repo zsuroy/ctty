@@ -113,6 +113,9 @@ func TestCredentialStoreFailsClosedAndRetriesAfterRepair(t *testing.T) {
 
 	configRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	// Windows resolves the config dir via %APPDATA%, not XDG_CONFIG_HOME.
+	// Set it too so the vault path is isolated on every platform.
+	t.Setenv("APPDATA", configRoot)
 	configDir := filepath.Join(configRoot, "ctty")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
