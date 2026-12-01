@@ -5,16 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Fixed
-
-- **🌐 SFTP now honors `ProxyJump` and `ProxyCommand` (issue #69)** — interactive SSH could reach a private host through a bastion, but the built-in SFTP client ignored both proxy settings and dialed the target address directly, failing on Windows with `connectex: No connection could be made...`. SFTP now resolves the effective `ProxyJump` chain (including nested and comma-separated jumps, `user@host:port` and bracketed IPv6), authenticating each hop with its own config and saved credential, keeping the bastion connections alive for the whole session and detecting loops. Hosts using `ProxyCommand` now run it through the system shell and tunnel the SSH handshake over its stdin/stdout, with `%h/%p/%r/%n/%C/%%` expansion, a handshake timeout and a child process that is reaped on disconnect. Both settings are read from `ssh -G` and ctty's own parser; `ProxyJump` wins when both are present, and hosts with neither keep the existing direct connection path.
-
 ## [1.4.2] - 2026-11-30
 
 ### Fixed
 
+- **🌐 SFTP now honors `ProxyJump` and `ProxyCommand` (issue #69)** — interactive SSH could reach a private host through a bastion, but the built-in SFTP client ignored both proxy settings and dialed the target address directly, failing on Windows with `connectex: No connection could be made...`. SFTP now resolves the effective `ProxyJump` chain (including nested and comma-separated jumps, `user@host:port` and bracketed IPv6), authenticating each hop with its own config and saved credential, keeping the bastion connections alive for the whole session and detecting loops. Hosts using `ProxyCommand` now run it through the system shell and tunnel the SSH handshake over its stdin/stdout, with `%h/%p/%r/%n/%C/%%` expansion, a handshake timeout and a child process that is reaped on disconnect. Both settings are read from `ssh -G` and ctty's own parser; `ProxyJump` wins when both are present, and hosts with neither keep the existing direct connection path.
 - **💾 Backup missed the core config files** — the manifest listed `settings.json` and `history.json`, names no package ever writes, so the main `config.json` and the connection history were silently never backed up (and `s3.json` was missing too). The list now matches the real files: `config.json`, `ctty_history.json`, `credentials.json`, `snippets.json` and every protocol store, including the serial/telnet prefs and quick-command files.
 - **⚠️ WebDAV `rm` deleted directories recursively and silently** — `rm` and `rmdir` both called the same recursive delete, so a plain `ctty webdav rm site /dir` wiped the whole tree while the help text promised "delete a remote file". `rm` now refuses directories with a hint to use `rmdir`; recursive deletion stays behind `rmdir`.
 - **🔑 Renaming an SSH host left the saved password behind** — the vault's `RenameHost` helper existed but was never called, so the credential stayed under the old name (and a stale entry lingered there forever). The edit form now migrates the credential on rename; a re-entered password still wins.
