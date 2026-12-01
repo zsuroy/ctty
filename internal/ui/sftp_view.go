@@ -1425,6 +1425,12 @@ func (m *sftpFormModel) connectErrorMsg(err error) tea.Msg {
 		}
 		return sftpPassphrasePromptMsg{path: path}
 	}
+	// A failure in the jump host / ProxyCommand is not a target-password
+	// problem. Showing a password prompt here makes the user retry against
+	// the bastion and fail a second time, which reads as two errors.
+	if sftpconfig.IsProxySetupError(err) {
+		return sftpErrorMsg{err: err}
+	}
 	if strings.Contains(err.Error(), "unable to authenticate") ||
 		strings.Contains(err.Error(), "no supported methods") {
 		return sftpPasswordPromptMsg{}

@@ -179,3 +179,17 @@ func TestDialViaProxyCommandReportsChildOutput(t *testing.T) {
 		t.Fatalf("expected child output in error, got %v", err)
 	}
 }
+
+func TestJumpConnectErrorMarksProxySetupAndShortensAuth(t *testing.T) {
+	inner := errors.New("ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain")
+	err := jumpConnectError("bastion", "bastion:22", inner)
+	if !IsProxySetupError(err) {
+		t.Fatal("jumpConnectError should be identifiable as a proxy setup error")
+	}
+	if strings.Contains(err.Error(), "unable to authenticate") {
+		t.Fatalf("raw auth chain leaked into user-facing error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("expected a short auth hint, got %v", err)
+	}
+}

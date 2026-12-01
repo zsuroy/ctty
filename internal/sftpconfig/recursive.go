@@ -7,6 +7,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/transferpath"
 )
 
 // ProgressFunc reports transfer progress for a single file.
@@ -78,7 +80,10 @@ func (c *SFTPClient) downloadDir(ctx context.Context, remoteDir, localDir string
 			continue
 		}
 		src := path.Join(remoteDir, entry.Name)
-		dst := filepath.Join(localDir, entry.Name)
+		dst, err := transferpath.SafeJoin(localDir, entry.Name)
+		if err != nil {
+			return err
+		}
 		if entry.IsDir {
 			if err := c.downloadDir(ctx, src, dst, progress); err != nil {
 				return err

@@ -219,11 +219,20 @@ type parser struct {
 	iacBuf []byte // subnegotiation accumulator
 	sawCR  bool
 
-	// width/height are the window dimensions advertised to the peer in
-	// NAWS replies (RFC 1073). Zero values fall back to the conventional
-	// 80x24 so a bare parser keeps the historical bridge behavior.
-	width  int
-	height int
+	// dims packs the NAWS window size advertised to the peer (RFC 1073):
+	// width in the high 32 bits, height in the low 32 bits. It is atomic
+	// because SetSize runs on the UI goroutine while handleSubneg reads it
+	// on the network read goroutine. Zero falls back to 80x24 so a bare
+	// parser keeps the historical bridge behavior.
+	dims atomic.Int64
+}
+
+func packDims(w, h int) int64 {
+	return int64(uint64(uint32(w))<<32 | uint64(uint32(h)))
+}
+
+func unpackDims(v int64) (int, int) {
+	return int(int32(v >> 32)), int(int32(v))
 }
 
 // Session negotiates and filters one telnet connection's inbound byte
@@ -239,7 +248,10 @@ type Session struct {
 // The advertised window starts at the conventional 80x24; SetSize
 // updates it for later NAWS answers.
 func NewSession(conn io.Writer) *Session {
-	return &Session{parser{reply: conn, width: 80, height: 24}}
+	s := &Session{}
+	s.reply = conn
+	s.dims.Store(packDims(80, 24))
+	return s
 }
 
 // Feed consumes one inbound network chunk and returns display bytes.
@@ -310,7 +322,7 @@ func stuffIAC(data []byte) []byte {
 // advertise a zero-size terminal.
 func (s *Session) SetSize(w, h int) {
 	if w > 0 && h > 0 {
-		s.width, s.height = w, h
+		s.dims.Store(packDims(w, h))
 	}
 }
 
@@ -444,7 +456,7 @@ func (p *parser) handleSubneg(buf []byte) {
 		// Report the recorded window size, falling back to the
 		// conventional 80x24. Widths/heights are sent as 16-bit values
 		// where 255 must be escaped as IAC IAC.
-		w, h := p.width, p.height
+		w, h := unpackDims(p.dims.Load())
 		if w <= 0 {
 			w = 80
 		}

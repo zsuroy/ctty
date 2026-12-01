@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **🔑 SFTP now respects `StrictHostKeyChecking` and `UserKnownHostsFile`** — the built-in client used to ignore both and always trust-on-first-use into a hardcoded `~/.ssh/known_hosts`, even for hosts configured with `StrictHostKeyChecking yes`. It now reads the effective values from `ssh -G` (and ctty's own parser as a fallback), supports multiple known-hosts files, and honors `yes` (reject unknown keys, never write) and `no`/`off` (skip verification). OpenSSH's default `ask` keeps the existing TOFU behavior because a TUI cannot prompt.
+- **🛡️ Recursive downloads no longer escape the target directory** — a malicious SFTP/FTP/WebDAV server could return an entry name containing `../` or a path separator, and `filepath.Join` would write outside the download folder. Remote entry names are now validated as a single path component before use.
+- **🌐 A failed bastion connection no longer looks like a bad password** — when the jump host or `ProxyCommand` failed, the SFTP error page asked for the target's password, so the retry failed again and the same error appeared twice. Proxy setup failures are now reported once on the error page, and a jump host's auth failure is shortened to a hint about its own saved credentials instead of the raw `unable to authenticate` chain.
+- **⚡ Telnet assistant no longer races on terminal resize** — `SetSize` (UI goroutine) and `Feed` (read goroutine) could update and read the NAWS window size concurrently. The dimensions are now stored atomically.
+- **✅ Test suite is green on Windows** — six tests failed or hung because they assumed Unix path separators, `XDG_CONFIG_HOME` isolation and Unix file modes; the shell-completion tests deadlocked by writing to an undrained pipe. All are test-only fixes; `go test ./cmd/...` now finishes in ~1s instead of timing out after 580s.
+
 ## [1.4.2] - 2026-11-30
 
 ### Fixed

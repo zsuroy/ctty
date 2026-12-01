@@ -3,47 +3,25 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestGetDefaultSSHConfigPath(t *testing.T) {
-	tests := []struct {
-		name     string
-		goos     string
-		expected string
-	}{
-		{"Linux", "linux", ".ssh/config"},
-		{"macOS", "darwin", ".ssh/config"},
-		{"Windows", "windows", ".ssh/config"},
+	// runtime.GOOS cannot be changed at runtime, so exercise the current
+	// platform only. Build the expected suffix with filepath.Join so the
+	// assertion follows the OS separator (`\` on Windows, `/` elsewhere).
+	configPath, err := GetDefaultSSHConfigPath()
+	if err != nil {
+		t.Fatalf("GetDefaultSSHConfigPath() error = %v", err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Save original GOOS
-			originalGOOS := runtime.GOOS
-			defer func() {
-				// Note: We can't actually change runtime.GOOS at runtime
-				// This test verifies the function logic with the current OS
-				_ = originalGOOS
-			}()
-
-			configPath, err := GetDefaultSSHConfigPath()
-			if err != nil {
-				t.Fatalf("GetDefaultSSHConfigPath() error = %v", err)
-			}
-
-			if !strings.HasSuffix(configPath, tt.expected) {
-				t.Errorf("Expected path to end with %q, got %q", tt.expected, configPath)
-			}
-
-			// Verify the path uses the correct separator for current OS
-			expectedSeparator := string(filepath.Separator)
-			if !strings.Contains(configPath, expectedSeparator) && len(configPath) > len(tt.expected) {
-				t.Errorf("Path should use OS-specific separator %q, got %q", expectedSeparator, configPath)
-			}
-		})
+	expected := filepath.Join(".ssh", "config")
+	if !strings.HasSuffix(configPath, expected) {
+		t.Errorf("Expected path to end with %q, got %q", expected, configPath)
+	}
+	if !filepath.IsAbs(configPath) {
+		t.Errorf("Expected an absolute path, got %q", configPath)
 	}
 }
 

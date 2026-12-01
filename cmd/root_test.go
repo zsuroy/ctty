@@ -183,6 +183,9 @@ func TestIsQuietModeResolution(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
 	t.Setenv("HOME", tmpDir)
+	// Windows resolves the config dir via %APPDATA%; isolate it too so the
+	// test never reads the user's real quiet setting.
+	t.Setenv("APPDATA", tmpDir)
 
 	resetQuietFlagState(t)
 
@@ -307,6 +310,9 @@ func TestConnectToHostQuietAndStderrRouting(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", blockingFile)
 	t.Setenv("HOME", blockingFile)
+	// Windows resolves the history path via %APPDATA%, not XDG/HOME, so point
+	// it at the blocking file there too to make history init fail on every OS.
+	t.Setenv("APPDATA", blockingFile)
 
 	_, out, errOut, _ = runCaptured("web1", nil, false)
 	if out != "" {

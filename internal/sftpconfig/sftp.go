@@ -70,6 +70,12 @@ type effectiveHost struct {
 	// proxyCommand is the effective ProxyCommand from ssh -G (or ctty's
 	// config parser). empty/"none" means no external proxy command.
 	proxyCommand string
+	// strictHostKeyChecking is the effective StrictHostKeyChecking value.
+	// Empty means OpenSSH's default (accept-new for ctty's TOFU behavior).
+	strictHostKeyChecking string
+	// userKnownHostsFiles are the effective UserKnownHostsFile paths. Empty
+	// means the default (~/.ssh/known_hosts).
+	userKnownHostsFiles []string
 }
 
 // runSSHG shells out to ssh -G so SFTP honors the same effective config as
@@ -98,6 +104,47 @@ var dialViaClient = func(c *ssh.Client, addr string) (net.Conn, error) {
 	return c.Dial("tcp", addr)
 }
 
+// applyOptionsHostKeySettings extracts StrictHostKeyChecking and
+// UserKnownHostsFile from ctty's own parsed Options (used when ssh -G is
+// unavailable). Options are stored as newline-separated "Key value" lines.
+func applyOptionsHostKeySettings(eff *effectiveHost, options string) {
+	if options == "" {
+		return
+	}
+	for _, line := range strings.Split(options, "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "stricthostkeychecking":
+			if val != "" {
+				eff.strictHostKeyChecking = val
+			}
+		case "userknownhostsfile":
+			for _, f := range strings.Split(val, ",") {
+				if f = strings.TrimSpace(f); f != "" {
+					eff.userKnownHostsFiles = append(eff.userKnownHostsFiles, f)
+				}
+			}
+		}
+	}
+}
+
+// applyHostKeySettings copies the host-key verification settings resolved by
+// ssh -G into eff. ssh -G prints "stricthostkeychecking ask" and the default
+// known_hosts path even when the config is silent, so these values are
+// authoritative whenever ssh -G ran successfully.
+func applyHostKeySettings(eff *effectiveHost, g sshgResult) {
+	if g.strictHostKeyChecking != "" {
+		eff.strictHostKeyChecking = g.strictHostKeyChecking
+	}
+	if len(g.userKnownHostsFiles) > 0 {
+		eff.userKnownHostsFiles = g.userKnownHostsFiles
+	}
+}
+
 // resolveEffectiveHost returns connection settings for hostName. When the
 // system ssh client is available it uses ssh -G for full OpenSSH-compatible
 // resolution (fixes issue #49: IdentityFile from Host * / merged config was
@@ -117,12 +164,13 @@ func resolveEffectiveHost(hostName, configFile string) effectiveHost {
 		h.identityAgent = parsed.IdentityAgent
 		h.proxyJump = normalizeProxyJump(parsed.ProxyJump)
 		h.proxyCommand = normalizeProxyCommand(parsed.ProxyCommand)
+		applyOptionsHostKeySettings(&h, parsed.Options)
 		if parsed.Identity != "" {
 			h.identityFiles = append(h.identityFiles, parsed.Identity)
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.proxyJump != "" || g.proxyCommandSet {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -148,6 +196,7 @@ func resolveEffectiveHost(hostName, configFile string) effectiveHost {
 			if g.proxyCommandSet {
 				h.proxyCommand = normalizeProxyCommand(g.proxyCommand)
 			}
+			applyHostKeySettings(&h, g)
 		}
 	}
 	return h
@@ -168,12 +217,13 @@ func resolveFrom(parsed *config.SSHHost, hostName, configFile string) effectiveH
 		h.identityAgent = parsed.IdentityAgent
 		h.proxyJump = normalizeProxyJump(parsed.ProxyJump)
 		h.proxyCommand = normalizeProxyCommand(parsed.ProxyCommand)
+		applyOptionsHostKeySettings(&h, parsed.Options)
 		if parsed.Identity != "" {
 			h.identityFiles = append(h.identityFiles, parsed.Identity)
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet || g.proxyJump != "" || g.proxyCommandSet {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -197,21 +247,24 @@ func resolveFrom(parsed *config.SSHHost, hostName, configFile string) effectiveH
 			if g.proxyCommandSet {
 				h.proxyCommand = normalizeProxyCommand(g.proxyCommand)
 			}
+			applyHostKeySettings(&h, g)
 		}
 	}
 	return h
 }
 
 type sshgResult struct {
-	hostname         string
-	user             string
-	port             string
-	identityAgent    string
-	identityAgentSet bool
-	identityFiles    []string
-	proxyJump        string
-	proxyCommand     string
-	proxyCommandSet  bool
+	hostname              string
+	user                  string
+	port                  string
+	identityAgent         string
+	identityAgentSet      bool
+	identityFiles         []string
+	proxyJump             string
+	proxyCommand          string
+	proxyCommandSet       bool
+	strictHostKeyChecking string
+	userKnownHostsFiles   []string
 }
 
 // normalizeProxyJump treats OpenSSH's "none" (and ctty's own placeholder) as
@@ -259,6 +312,16 @@ func parseSSHGOutput(out string) sshgResult {
 		case "proxycommand":
 			r.proxyCommand = strings.TrimSpace(val)
 			r.proxyCommandSet = true
+		case "stricthostkeychecking":
+			r.strictHostKeyChecking = strings.TrimSpace(val)
+		case "userknownhostsfile":
+			// ssh -G prints one line per file; OpenSSH also allows a
+			// comma-separated list on a single line.
+			for _, f := range strings.Split(val, ",") {
+				if f = strings.TrimSpace(f); f != "" {
+					r.userKnownHostsFiles = append(r.userKnownHostsFiles, f)
+				}
+			}
 		}
 	}
 	return r
@@ -451,7 +514,7 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 		}
 		if err != nil {
 			closeJumps()
-			return nil, nil, fmt.Errorf("failed to connect to ProxyJump host %s (%s): %w", hop.name, addr, err)
+			return nil, nil, jumpConnectError(hop.name, addr, err)
 		}
 		jumpClients = append(jumpClients, client)
 	}
@@ -619,7 +682,7 @@ var startProxyCommand = func(command string, eff effectiveHost, hostName string)
 func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConfig) (*ssh.Client, *proxyCommandConn, error) {
 	pc, err := startProxyCommand(eff.proxyCommand, eff, hostName)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to start ProxyCommand for %s: %w", hostName, err)
+		return nil, nil, &ProxySetupError{Host: "ProxyCommand", Err: fmt.Errorf("failed to start ProxyCommand for %s: %w", hostName, err)}
 	}
 
 	addr := net.JoinHostPort(eff.hostname, eff.port)
@@ -642,6 +705,37 @@ func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConf
 		return nil, nil, fmt.Errorf("failed to connect to %s via ProxyCommand: %w", addr, err)
 	}
 	return newSSHClient(cc, chans, reqs), pc, nil
+}
+
+// ProxySetupError marks a failure in the proxy chain itself (a ProxyJump
+// host, or starting the ProxyCommand), as opposed to authenticating to the
+// final target. The UI uses this distinction so a bastion's
+// "unable to authenticate" is not mistaken for a request for the target
+// host's password — that would show a password prompt and then fail again.
+type ProxySetupError struct {
+	Host string
+	Err  error
+}
+
+func (e *ProxySetupError) Error() string { return e.Err.Error() }
+func (e *ProxySetupError) Unwrap() error { return e.Err }
+
+// IsProxySetupError reports whether err is or wraps a ProxySetupError.
+func IsProxySetupError(err error) bool {
+	var e *ProxySetupError
+	return errors.As(err, &e)
+}
+
+// jumpConnectError wraps a jump-host dial failure with a concise message.
+// An authentication failure here concerns the jump host, not the target, so
+// the raw "unable to authenticate ... no supported methods remain" chain is
+// replaced with a short hint that cannot trigger a target-password prompt.
+func jumpConnectError(name, addr string, err error) error {
+	detail := err.Error()
+	if strings.Contains(detail, "unable to authenticate") || strings.Contains(detail, "no supported methods") {
+		detail = "authentication failed (check the jump host's saved credentials or identity file)"
+	}
+	return &ProxySetupError{Host: name, Err: fmt.Errorf("ProxyJump host %s (%s): %s", name, addr, detail)}
 }
 
 // PassphraseRequiredError is returned when an identity file is encrypted
@@ -736,7 +830,7 @@ func ConnectWithAuth(hostName, configFile, password, passphrase string) (*SFTPCl
 	seen := map[string]bool{strings.ToLower(addr): true}
 	jumps, err := resolveJumpChain(eff.proxyJump, configFile, seen)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve ProxyJump for %s: %w", hostName, err)
+		return nil, &ProxySetupError{Host: hostName, Err: fmt.Errorf("failed to resolve ProxyJump for %s: %w", hostName, err)}
 	}
 	switch {
 	case len(jumps) > 0:
@@ -759,15 +853,97 @@ func ConnectWithAuth(hostName, configFile, password, passphrase string) (*SFTPCl
 	}, nil
 }
 
+// knownHostsPathsFor returns the effective known_hosts files for eff. An
+// explicit UserKnownHostsFile replaces the default; OpenSSH's /dev/null (or
+// Windows NUL) is kept so StrictHostKeyChecking=no still works as documented.
+func knownHostsPathsFor(eff effectiveHost) ([]string, error) {
+	if len(eff.userKnownHostsFiles) == 0 {
+		p, err := defaultKnownHostsPath()
+		if err != nil {
+			return nil, err
+		}
+		return []string{p}, nil
+	}
+	paths := make([]string, 0, len(eff.userKnownHostsFiles))
+	for _, p := range eff.userKnownHostsFiles {
+		if p == "" {
+			continue
+		}
+		paths = append(paths, expandPath(p))
+	}
+	return paths, nil
+}
+
+// isNullDevice reports whether a known_hosts path discards all writes.
+func isNullDevice(p string) bool {
+	p = strings.ToLower(filepath.Base(p))
+	return p == "nul" || p == "/dev/null" || p == "null"
+}
+
+// verifyOnlyCallback builds a read-only known_hosts callback across all
+// configured files: an unknown or changed key is rejected, nothing is
+// appended. Used for StrictHostKeyChecking=yes/ask (ask cannot prompt in a
+// non-interactive TUI, so it is treated as yes).
+func verifyOnlyCallback(paths []string) (ssh.HostKeyCallback, error) {
+	verifiers := make([]ssh.HostKeyCallback, 0, len(paths))
+	for _, p := range paths {
+		if isNullDevice(p) {
+			continue
+		}
+		v, err := knownHostsVerifier(p)
+		if err != nil {
+			return nil, fmt.Errorf("parse known_hosts %s: %w", p, err)
+		}
+		verifiers = append(verifiers, v)
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		var unknown *knownhosts.KeyError
+		for _, v := range verifiers {
+			err := v(hostname, remote, key)
+			if err == nil {
+				return nil
+			}
+			var keyErr *knownhosts.KeyError
+			if errors.As(err, &keyErr) && len(keyErr.Want) == 0 {
+				unknown = keyErr
+				continue
+			}
+			return fmt.Errorf("verify host key for %s: %w", hostname, err)
+		}
+		if unknown != nil {
+			return unknown
+		}
+		return &knownhosts.KeyError{}
+	}, nil
+}
+
 // buildSSHConfig creates an *ssh.ClientConfig from resolved host settings.
 func buildSSHConfig(hostName string, eff effectiveHost, authMethods []ssh.AuthMethod) (*ssh.ClientConfig, error) {
-	knownHostsPath, err := defaultKnownHostsPath()
+	paths, err := knownHostsPathsFor(eff)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare host key verification: %w", err)
 	}
-	knownHostsCallback, err := acceptNewHostKeyCallback(knownHostsPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to prepare host key verification: %w", err)
+
+	var knownHostsCallback ssh.HostKeyCallback
+	switch strings.ToLower(eff.strictHostKeyChecking) {
+	case "no", "off":
+		// Explicit opt-out: skip verification entirely.
+		knownHostsCallback = ssh.InsecureIgnoreHostKey()
+	case "yes":
+		// Explicit strict mode: reject unknown keys, never write known_hosts.
+		knownHostsCallback, err = verifyOnlyCallback(paths)
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare host key verification: %w", err)
+		}
+	default:
+		// OpenSSH's default is "ask", which cannot prompt in a TUI. ctty has
+		// always used accept-new (TOFU) for that case, so "ask", "accept-new"
+		// and an unset value all keep that behavior: check every configured
+		// file and append new keys to the first one.
+		knownHostsCallback, err = acceptNewHostKeyCallbackMulti(paths, paths[0])
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare host key verification: %w", err)
+		}
 	}
 
 	dialAddr := net.JoinHostPort(eff.hostname, eff.port)
@@ -781,7 +957,7 @@ func buildSSHConfig(hostName string, eff effectiveHost, authMethods []ssh.AuthMe
 		User:              getUser(eff),
 		Auth:              authMethods,
 		HostKeyCallback:   knownHostsCallback,
-		HostKeyAlgorithms: hostKeyAlgorithms(knownHostsPath, algoAddrs...),
+		HostKeyAlgorithms: hostKeyAlgorithmsFromPaths(paths, algoAddrs...),
 		Timeout:           15 * time.Second,
 	}
 
@@ -972,7 +1148,13 @@ func hostKeyProbeKey() ssh.PublicKey {
 // already trust so the server does not present a different type that would
 // look like a mismatch (golang/go#29286).
 func hostKeyAlgorithms(knownHostsPath string, addrs ...string) []string {
-	verify, err := knownHostsVerifier(knownHostsPath)
+	return hostKeyAlgorithmsFromPaths([]string{knownHostsPath}, addrs...)
+}
+
+// hostKeyAlgorithmsFromPaths is hostKeyAlgorithms across multiple known_hosts
+// files, matching the effective UserKnownHostsFile list.
+func hostKeyAlgorithmsFromPaths(paths []string, addrs ...string) []string {
+	verify, err := verifyOnlyCallback(paths)
 	if err != nil {
 		return nil
 	}
@@ -1047,6 +1229,40 @@ func acceptNewHostKeyCallback(knownHostsPath string) (ssh.HostKeyCallback, error
 		}
 
 		return appendKnownHost(knownHostsPath, hostname, key)
+	}, nil
+}
+
+// acceptNewHostKeyCallbackMulti is accept-new across several known_hosts
+// files: the key is checked against all of them, and a new key is appended to
+// appendTo (the first configured file). Null devices are only checked, never
+// written.
+func acceptNewHostKeyCallbackMulti(paths []string, appendTo string) (ssh.HostKeyCallback, error) {
+	check, err := verifyOnlyCallback(paths)
+	if err != nil {
+		return nil, err
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if err := check(hostname, remote, key); err == nil {
+			return nil
+		} else if !isUnknownHostKey(err) {
+			return err
+		}
+		if isNullDevice(appendTo) {
+			return nil // /dev/null: accept without recording, like OpenSSH.
+		}
+		knownHostsMu.Lock()
+		defer knownHostsMu.Unlock()
+		// Re-check under the lock (another connection may have recorded it).
+		current, err := verifyOnlyCallback(paths)
+		if err != nil {
+			return err
+		}
+		if err := current(hostname, remote, key); err == nil {
+			return nil
+		} else if !isUnknownHostKey(err) {
+			return err
+		}
+		return appendKnownHost(appendTo, hostname, key)
 	}, nil
 }
 
