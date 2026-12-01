@@ -3,9 +3,11 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type FTPLayout string
@@ -112,6 +114,11 @@ type AppConfig struct {
 	TelnetStartMode string `json:"telnet_start_mode,omitempty"`
 	// Quiet suppresses ctty's own informational output when connecting.
 	Quiet bool `json:"quiet,omitempty"`
+	// SortMode persists the host list ordering chosen with s/r/n.
+	SortMode string `json:"sort_mode,omitempty"`
+	// CorruptBackup is set in memory when a damaged file was moved aside and
+	// defaults were restored. The UI uses it to tell the user what happened.
+	CorruptBackup string `json:"-"`
 }
 
 // Default start modes. "auto" preserves the historical split so an
@@ -224,7 +231,14 @@ func LoadAppConfig() (*AppConfig, error) {
 
 	var config AppConfig
 	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, err
+		// A torn or hand-edited config must not silently wipe the user's
+		// preferences: keep a dated copy, then start from clean defaults.
+		backup := fmt.Sprintf("%s.corrupt-%d", configPath, time.Now().Unix())
+		_ = os.WriteFile(backup, data, 0600) // Best effort only
+		clean := GetDefaultAppConfig()
+		_ = SaveAppConfig(&clean)
+		clean.CorruptBackup = backup
+		return &clean, nil
 	}
 
 	// Validate and fill in missing fields with defaults

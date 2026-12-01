@@ -764,7 +764,9 @@ func (m *s3FormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				p := m.pendingLocalPath
 				m.pendingLocalPath = ""
 				m.localOp = false
-				_ = os.RemoveAll(p)
+				if err := os.RemoveAll(p); err != nil {
+					return m, m.setStatus(fmt.Sprintf(i18n.T("s3.delete_failed"), err))
+				}
 				m.refreshLocal()
 				m.setStatus(fmt.Sprintf(i18n.T("s3.delete_success"), filepath.Base(p)))
 				return m, nil
@@ -810,7 +812,9 @@ func (m *s3FormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.localOp {
 			m.localOp = false
-			_ = os.MkdirAll(filepath.Join(m.localCwd, name), 0755)
+			if err := os.MkdirAll(filepath.Join(m.localCwd, name), 0755); err != nil {
+				return m, m.setStatus(fmt.Sprintf(i18n.T("s3.mkdir_failed"), err))
+			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("s3.dir_created"), name))
 			return m, nil
@@ -830,8 +834,8 @@ func (m *s3FormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.localOp = false
 		return m, nil
 	case tea.KeyBackspace:
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 	case tea.KeyRunes:
 		m.inputBuffer += string(msg.Runes)
@@ -925,8 +929,8 @@ func (m *s3FormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.selected = nil
 		return m, nil
 	case tea.KeyBackspace:
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
+		if r := []rune(m.inputBuffer); len(r) > 0 {
+			m.inputBuffer = string(r[:len(r)-1])
 		}
 	case tea.KeyRunes:
 		m.inputBuffer += string(msg.Runes)

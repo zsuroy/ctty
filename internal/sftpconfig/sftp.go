@@ -1390,6 +1390,64 @@ func (c *SFTPClient) withSession(fn func(*sftpWrapper) error) error {
 	return fn(sc)
 }
 
+// sessionForTransfer grabs the shared session without holding mu across the
+// whole transfer: a stalled server must not block Close() or browser listings.
+func (c *SFTPClient) sessionForTransfer() (*sftpWrapper, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.getSession()
+}
+
+// wakeOnCancel closes the SFTP subsystem when ctx is cancelled. Closing its
+// channel is what actually wakes a blocked Open/Read/Write — polling ctx.Done()
+// in the copy loop alone cannot interrupt a network call. The returned stop
+// function ends the watcher on normal completion; forget drops the closed
+// subsystem so the next operation opens a fresh one.
+func (c *SFTPClient) wakeOnCancel(ctx context.Context, sc *sftpWrapper) (func(), func()) {
+	stop := make(chan struct{})
+	var once sync.Once
+	end := func() { once.Do(func() { close(stop) }) }
+	go func() {
+		select {
+		case <-ctx.Done():
+			// A transfer that finished at the same instant must not lose its
+			// perfectly healthy subsystem.
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c.mu.Lock()
+			active := c.sftp
+			c.mu.Unlock()
+			if active == sc {
+				_ = sc.Close()
+			}
+		case <-stop:
+		}
+	}()
+	forget := func() {
+		if ctx.Err() == nil {
+			return
+		}
+		c.mu.Lock()
+		if c.sftp == sc {
+			c.sftp = nil
+		}
+		c.mu.Unlock()
+	}
+	return end, forget
+}
+
+// transferError reports cancellation instead of the EOF/error caused by
+// closing the subsystem to wake a blocked transfer.
+func transferError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 // ListDir lists the contents of a remote directory.
 func (c *SFTPClient) ListDir(path string) ([]RemoteEntry, error) {
 	var result []RemoteEntry
@@ -1430,52 +1488,81 @@ func (c *SFTPClient) DownloadWithProgress(remotePath, localPath string, progress
 
 // DownloadWithProgressCtx is like DownloadWithProgress but accepts a context for cancellation.
 func (c *SFTPClient) DownloadWithProgressCtx(ctx context.Context, remotePath, localPath string, progress func(downloaded, total int64)) error {
-	return c.withSession(func(sc *sftpWrapper) error {
-		remoteFile, err := sc.Open(remotePath)
-		if err != nil {
-			return fmt.Errorf("failed to open remote file %s: %w", remotePath, err)
-		}
-		defer remoteFile.Close()
+	sc, err := c.sessionForTransfer()
+	if err != nil {
+		return err
+	}
+	stopWakeup, forget := c.wakeOnCancel(ctx, sc)
+	defer stopWakeup()
+	defer forget()
 
-		stat, err := remoteFile.Stat()
-		if err != nil {
-			return fmt.Errorf("failed to stat remote file: %w", err)
-		}
-		totalSize := stat.Size()
+	remoteFile, err := sc.Open(remotePath)
+	if err != nil {
+		return transferError(ctx, fmt.Errorf("failed to open remote file %s: %w", remotePath, err))
+	}
+	defer remoteFile.Close()
 
-		localFile, err := os.Create(localPath)
-		if err != nil {
-			return fmt.Errorf("failed to create local file %s: %w", localPath, err)
-		}
-		defer localFile.Close()
+	stat, err := remoteFile.Stat()
+	if err != nil {
+		return transferError(ctx, fmt.Errorf("failed to stat remote file: %w", err))
+	}
+	totalSize := stat.Size()
 
-		buf := make([]byte, 32*1024)
-		var downloaded int64
-		for {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
+	// Write to a sibling temp file first: a cancelled or interrupted transfer
+	// must never leave a truncated file at the destination path.
+	tmpPath := fmt.Sprintf("%s.ctty-%d-%d.tmp", localPath, os.Getpid(), time.Now().UnixNano())
+	localFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to create local file %s: %w", tmpPath, err)
+	}
+	committed := false
+	defer func() {
+		_ = localFile.Close()
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	buf := make([]byte, 32*1024)
+	var downloaded int64
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		n, err := remoteFile.Read(buf)
+		if n > 0 {
+			if _, werr := localFile.Write(buf[:n]); werr != nil {
+				return werr
 			}
-			n, err := remoteFile.Read(buf)
-			if n > 0 {
-				if _, werr := localFile.Write(buf[:n]); werr != nil {
-					return werr
-				}
-				downloaded += int64(n)
-				if progress != nil {
-					progress(downloaded, totalSize)
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
+			downloaded += int64(n)
+			if progress != nil {
+				progress(downloaded, totalSize)
 			}
 		}
-		return nil
-	})
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return transferError(ctx, err)
+		}
+	}
+	if err := localFile.Close(); err != nil {
+		return fmt.Errorf("failed to flush local file: %w", err)
+	}
+	// Metadata is best-effort; data integrity takes priority.
+	if mode := stat.Mode().Perm(); mode != 0 {
+		_ = os.Chmod(tmpPath, mode)
+	}
+	if mtime := stat.ModTime(); !mtime.IsZero() {
+		_ = os.Chtimes(tmpPath, mtime, mtime)
+	}
+	if err := os.Rename(tmpPath, localPath); err != nil {
+		return fmt.Errorf("failed to replace local file %s: %w", localPath, err)
+	}
+	committed = true
+	return nil
 }
 
 // UploadWithProgress uploads a local file with a progress callback.
@@ -1485,52 +1572,87 @@ func (c *SFTPClient) UploadWithProgress(localPath, remotePath string, progress f
 
 // UploadWithProgressCtx is like UploadWithProgress but accepts a context for cancellation.
 func (c *SFTPClient) UploadWithProgressCtx(ctx context.Context, localPath, remotePath string, progress func(uploaded, total int64)) error {
-	return c.withSession(func(sc *sftpWrapper) error {
-		localFile, err := os.Open(localPath)
-		if err != nil {
-			return fmt.Errorf("failed to open local file %s: %w", localPath, err)
-		}
-		defer localFile.Close()
+	sc, err := c.sessionForTransfer()
+	if err != nil {
+		return err
+	}
+	stopWakeup, forget := c.wakeOnCancel(ctx, sc)
+	defer stopWakeup()
+	defer forget()
 
-		stat, err := localFile.Stat()
-		if err != nil {
-			return fmt.Errorf("failed to stat local file: %w", err)
-		}
-		totalSize := stat.Size()
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("failed to open local file %s: %w", localPath, err)
+	}
+	defer localFile.Close()
 
-		remoteFile, err := sc.Create(remotePath)
-		if err != nil {
-			return fmt.Errorf("failed to create remote file %s: %w", remotePath, err)
-		}
-		defer remoteFile.Close()
+	stat, err := localFile.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat local file: %w", err)
+	}
+	totalSize := stat.Size()
 
-		buf := make([]byte, 32*1024)
-		var uploaded int64
-		for {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
+	// Upload to a temporary remote path and rename on success, so a failed
+	// transfer never leaves a half-written file at the real destination.
+	tmpRemote := fmt.Sprintf("%s.ctty-%d-%d.tmp", remotePath, os.Getpid(), time.Now().UnixNano())
+	remoteFile, err := sc.Create(tmpRemote)
+	if err != nil {
+		return transferError(ctx, fmt.Errorf("failed to create remote file %s: %w", tmpRemote, err))
+	}
+	committed := false
+	defer func() {
+		_ = remoteFile.Close()
+		if !committed {
+			_ = sc.Remove(tmpRemote)
+		}
+	}()
+
+	buf := make([]byte, 32*1024)
+	var uploaded int64
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		n, err := localFile.Read(buf)
+		if n > 0 {
+			if _, werr := remoteFile.Write(buf[:n]); werr != nil {
+				return transferError(ctx, werr)
 			}
-			n, err := localFile.Read(buf)
-			if n > 0 {
-				if _, werr := remoteFile.Write(buf[:n]); werr != nil {
-					return werr
-				}
-				uploaded += int64(n)
-				if progress != nil {
-					progress(uploaded, totalSize)
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
+			uploaded += int64(n)
+			if progress != nil {
+				progress(uploaded, totalSize)
 			}
 		}
-		return nil
-	})
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := remoteFile.Close(); err != nil {
+		return fmt.Errorf("failed to flush remote file: %w", err)
+	}
+	// Metadata is best-effort; data integrity takes priority.
+	if mode := stat.Mode().Perm(); mode != 0 {
+		_ = sc.Chmod(tmpRemote, mode)
+	}
+	if mtime := stat.ModTime(); !mtime.IsZero() {
+		_ = sc.Chtimes(tmpRemote, mtime, mtime)
+	}
+	if err := sc.Rename(tmpRemote, remotePath); err != nil {
+		// Some servers refuse to replace an existing target on rename.
+		if rmErr := sc.Remove(remotePath); rmErr == nil {
+			err = sc.Rename(tmpRemote, remotePath)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to replace remote file %s: %w", remotePath, err)
+		}
+	}
+	committed = true
+	return nil
 }
 
 // Upload uploads a local file to a remote path.

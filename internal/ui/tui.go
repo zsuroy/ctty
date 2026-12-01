@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -67,12 +68,16 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	// Initialize ping manager with 5 second timeout
 	pingManager := connectivity.NewPingManager(5*time.Second, configFile)
 
-	// Create the model with default sorting by name
+	// Restore the host-list ordering chosen in the previous session.
+	sortMode := SortByName
+	if appConfig != nil {
+		sortMode = ParseSortMode(appConfig.SortMode)
+	}
 	m := Model{
 		allHosts:       hosts,
 		historyManager: historyManager,
 		pingManager:    pingManager,
-		sortMode:       SortByName,
+		sortMode:       sortMode,
 		configFile:     configFile,
 		currentVersion: currentVersion,
 		appConfig:      appConfig,
@@ -82,6 +87,13 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		ready:          false,
 		viewMode:       ViewList,
 		searchMode:     searchMode,
+	}
+
+	// A damaged config is backed up and replaced by defaults in the loader;
+	// surface it in the TUI instead of only writing to stderr.
+	if appConfig != nil && appConfig.CorruptBackup != "" {
+		m.statusMessage = fmt.Sprintf(i18n.T("settings.corrupt_backup"), filepath.Base(appConfig.CorruptBackup))
+		m.statusExpiry = time.Now().Add(10 * time.Second)
 	}
 
 	// Apply visibility filter (showHidden is false by default)

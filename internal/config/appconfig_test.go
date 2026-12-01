@@ -337,3 +337,42 @@ func TestAppConfigQuiet(t *testing.T) {
 		t.Error("Expected loaded Quiet to be true after round-trip")
 	}
 }
+
+func TestLoadAppConfigBacksUpCorruptedFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+
+	path, err := GetAppConfigPath()
+	if err != nil {
+		t.Fatalf("config path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatalf("config dir: %v", err)
+	}
+	damaged := []byte(`{"language":`)
+	if err := os.WriteFile(path, damaged, 0600); err != nil {
+		t.Fatalf("write damaged config: %v", err)
+	}
+
+	cfg, err := LoadAppConfig()
+	if err != nil {
+		t.Fatalf("damaged config should fall back to defaults, got %v", err)
+	}
+	if cfg.CorruptBackup == "" {
+		t.Fatal("expected a backup path to report to the user")
+	}
+	backup, err := os.ReadFile(cfg.CorruptBackup)
+	if err != nil {
+		t.Fatalf("backup missing: %v", err)
+	}
+	if string(backup) != string(damaged) {
+		t.Fatalf("backup content = %q, want %q", backup, damaged)
+	}
+
+	// The replacement file must be clean so the next launch is quiet.
+	again, err := LoadAppConfig()
+	if err != nil || again.CorruptBackup != "" {
+		t.Fatalf("second load = %+v, %v; want clean defaults", again, err)
+	}
+}

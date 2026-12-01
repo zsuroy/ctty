@@ -403,6 +403,8 @@ func (p *parser) feed(chunk []byte) []byte {
 //     still work, but agreeing suppresses stray IAC GA on some hosts.
 //   - WILL ECHO: accept — lets the server echo, avoiding double echo.
 //   - DO/WILL BINARY(0): accept — passes 8-bit data untouched.
+//   - DO NAWS: accept — we advertise our window size. Refusing it makes
+//     compliant servers skip SB NAWS, leaving handleSubneg dead code.
 //   - Everything else: refuse with WONT/DONT so the server falls back
 //     to plain NVT behavior we can safely render.
 func (p *parser) answer(cmd, opt byte) {
@@ -414,6 +416,10 @@ func (p *parser) answer(cmd, opt byte) {
 		accept = cmd == iacWILL
 	case 0: // BINARY
 		accept = true
+	case optNAWS:
+		// Only DO makes sense: we report our own size. WILL NAWS would
+		// ask the server to report its size, which we never use.
+		accept = cmd == iacDO
 	}
 
 	var reply []byte
