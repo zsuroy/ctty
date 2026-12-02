@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -212,12 +213,19 @@ func (b *Bridge) containsDisconnect(chunk []byte) bool {
 // parser accumulates a partial inbound stream and emits display-ready
 // bytes while consuming and answering telnet control sequences.
 type parser struct {
-	reply  io.Writer // negotiation replies go back to the peer here
-	state  parserState
-	cmd    byte   // pending IAC command byte (WILL/WONT/DO/DONT/SB)
-	opt    byte   // option being negotiated or subnegotiated
-	iacBuf []byte // subnegotiation accumulator
-	sawCR  bool
+	reply io.Writer // negotiation replies go back to the peer here
+	// replyMu serializes every write to reply: negotiation answers and
+	// NAWS updates come from the read goroutine and the UI goroutine while
+	// application data may be written by the input goroutine.
+	replyMu sync.Mutex
+	// nawsEnabled is set once the peer accepts DO NAWS. Only then is it
+	// meaningful to push size updates proactively.
+	nawsEnabled atomic.Bool
+	state       parserState
+	cmd         byte   // pending IAC command byte (WILL/WONT/DO/DONT/SB)
+	opt         byte   // option being negotiated or subnegotiated
+	iacBuf      []byte // subnegotiation accumulator
+	sawCR       bool
 
 	// dims packs the NAWS window size advertised to the peer (RFC 1073):
 	// width in the high 32 bits, height in the low 32 bits. It is atomic
@@ -268,10 +276,7 @@ func (s *Session) Feed(chunk []byte) []byte { return s.parser.feed(chunk) }
 // through untouched.
 func (s *Session) Write(data []byte) (int, error) {
 	wire := stuffIAC(data)
-	if s.reply == nil {
-		return 0, io.ErrClosedPipe
-	}
-	if _, err := s.reply.Write(wire); err != nil {
+	if err := s.writeReply(wire); err != nil {
 		return 0, err
 	}
 	return len(data), nil
@@ -323,6 +328,9 @@ func stuffIAC(data []byte) []byte {
 func (s *Session) SetSize(w, h int) {
 	if w > 0 && h > 0 {
 		s.dims.Store(packDims(w, h))
+		// Tell the peer immediately when it has enabled NAWS; otherwise
+		// a resize is stored but never advertised until the next query.
+		s.pushNAWS()
 	}
 }
 
@@ -445,8 +453,47 @@ func (p *parser) answer(cmd, opt byte) {
 		reply = []byte{iacIAC, resp, opt}
 	}
 	if reply != nil {
-		_, _ = p.reply.Write(reply)
+		p.writeReply(reply)
 	}
+	// The peer just agreed to NAWS. Push the current size immediately
+	// instead of waiting for it to ask — many servers ask only at login,
+	// so a later terminal resize would otherwise go unnoticed.
+	if cmd == iacDO && accept && opt == optNAWS {
+		p.nawsEnabled.Store(true)
+		p.pushNAWS()
+	}
+}
+
+// writeReply serializes all writes to the peer so control frames from the
+// read goroutine and data frames from the input goroutine never interleave.
+func (p *parser) writeReply(frame []byte) error {
+	if p.reply == nil {
+		return io.ErrClosedPipe
+	}
+	p.replyMu.Lock()
+	_, err := p.reply.Write(frame)
+	p.replyMu.Unlock()
+	return err
+}
+
+// pushNAWS sends an unsolicited IAC SB NAWS <w> <h> IAC SE frame. Ignored
+// until the peer has accepted DO NAWS.
+func (p *parser) pushNAWS() {
+	if !p.nawsEnabled.Load() {
+		return
+	}
+	w, h := unpackDims(p.dims.Load())
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	frame := []byte{iacIAC, iacSB, optNAWS}
+	frame = append(frame, encodeNAWS(w)...)
+	frame = append(frame, encodeNAWS(h)...)
+	frame = append(frame, iacIAC, iacSE)
+	p.writeReply(frame)
 }
 
 // handleSubnegotiation consumes SB ... SE payloads. Only NAWS matters:
@@ -472,7 +519,7 @@ func (p *parser) handleSubneg(buf []byte) {
 		payload := append([]byte{iacIAC, iacSB, optNAWS}, encodeNAWS(w)...)
 		payload = append(payload, encodeNAWS(h)...)
 		payload = append(payload, iacIAC, iacSE)
-		_, _ = p.reply.Write(payload)
+		p.writeReply(payload)
 	}
 }
 

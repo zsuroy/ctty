@@ -66,6 +66,7 @@ func runRestore(cmd *cobra.Command, args []string) {
 			"restored_files": res.RestoredFiles,
 			"skipped_files":  res.SkippedFiles,
 			"manifest":       res.Manifest,
+			"warnings":       res.Warnings,
 		}, "", "  ")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", err)
@@ -87,6 +88,12 @@ func runRestore(cmd *cobra.Command, args []string) {
 
 		if len(res.SkippedFiles) > 0 {
 			fmt.Printf("  Skipped:  %s (already exist; use --overwrite to replace)\n", strings.Join(res.SkippedFiles, ", "))
+		}
+		if len(res.Warnings) > 0 {
+			fmt.Fprintln(os.Stderr, "Warnings:")
+			for _, w := range res.Warnings {
+				fmt.Fprintf(os.Stderr, "  - %s\n", w)
+			}
 		}
 	}
 }

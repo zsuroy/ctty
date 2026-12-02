@@ -76,11 +76,11 @@ var builtinSnippets = []Snippet{
 
 // snippetsFilePath returns the path to the user's saved snippets file.
 func snippetsFilePath() string {
-	home, err := os.UserHomeDir()
+	dir, err := config.GetcttyConfigDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "ctty", "snippets.json")
+	return filepath.Join(dir, "snippets.json")
 }
 
 // loadSnippets loads user-saved snippets from disk.

@@ -181,15 +181,15 @@ func (c *Client) MkdirAll(remotePath string) error {
 			}
 		}
 		if err := c.MakeDir(cur); err != nil {
-			// Re-check: may have been created concurrently
-			if entries2, err2 := c.ListDir(parent); err2 == nil {
-				for _, e := range entries2 {
-					if e.Name == base && e.IsDir {
-						continue
-					}
-				}
+			// Another upload may have created the directory between our
+			// probe and MakeDir. Re-list and treat "now a directory" as
+			// success regardless of the server's error wording — some
+			// servers say "257 ... is a directory" instead of 550/exists.
+			if dirExists(c, parent, base) {
+				continue
 			}
-			// Try to distinguish already-exists
+			// Fall back to the existing string match for servers that do
+			// not expose the new directory in ListDir immediately.
 			if strings.Contains(err.Error(), "exists") || strings.Contains(err.Error(), "550") {
 				continue
 			}
@@ -197,4 +197,20 @@ func (c *Client) MkdirAll(remotePath string) error {
 		}
 	}
 	return nil
+}
+
+// dirExists re-lists parent and reports whether name is now a directory.
+// Used after a failed MakeDir to recover from a concurrent creation without
+// depending on the server's specific error text.
+func dirExists(c *Client, parent, name string) bool {
+	entries, err := c.ListDir(parent)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name == name && e.IsDir {
+			return true
+		}
+	}
+	return false
 }

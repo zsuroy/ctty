@@ -99,17 +99,7 @@ func (m *portForwardModel) buildForm() {
 		innerW = 20
 	}
 
-	validatePort := func(s string) error {
-		val := strings.TrimSpace(s)
-		if val == "" {
-			return errors.New(i18n.T("pf.err_port_required"))
-		}
-		p, err := strconv.Atoi(val)
-		if err != nil || p < 1 || p > 65535 {
-			return errors.New(i18n.T("pf.err_invalid_port"))
-		}
-		return nil
-	}
+	validatePort := validateForwardPort
 
 	currentHuhTheme := theme.GetTheme(m.styles.Theme.ID).HuhTheme()
 
@@ -287,6 +277,11 @@ func (m *portForwardModel) Update(msg tea.Msg) (*portForwardModel, tea.Cmd) {
 		case msg.String() == "esc" || msg.String() == "ctrl+c":
 			return m, func() tea.Msg { return portForwardCancelMsg{} }
 		case msg.String() == "ctrl+s":
+			if errMsg := m.validateBeforeSubmit(); errMsg != "" {
+				m.err = errMsg
+				return m, nil
+			}
+			m.err = ""
 			return m, m.submitForm()
 		case msg.Type == tea.KeyTab || msg.String() == "tab" || msg.Type == tea.KeyDown || msg.String() == "down":
 			return m, m.nextField()
@@ -297,6 +292,11 @@ func (m *portForwardModel) Update(msg tea.Msg) (*portForwardModel, tea.Cmd) {
 				focused := m.form.GetFocusedField()
 				if focused != nil && focused.GetKey() == "confirm" {
 					if m.confirmConnect {
+						if errMsg := m.validateBeforeSubmit(); errMsg != "" {
+							m.err = errMsg
+							return m, nil
+						}
+						m.err = ""
 						return m, m.submitForm()
 					}
 					return m, func() tea.Msg { return portForwardCancelMsg{} }
@@ -535,4 +535,32 @@ func (m *portForwardModel) View() string {
 	// column.
 	box := alignJetBrainsBox(container.Width(boxWidth).Render(content))
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Top, box)
+}
+
+// validateForwardPort checks a port field. Shared by the huh form validator
+// and the Ctrl+S shortcut, which submits directly and must not bypass it.
+func validateForwardPort(s string) error {
+	val := strings.TrimSpace(s)
+	if val == "" {
+		return errors.New(i18n.T("pf.err_port_required"))
+	}
+	p, err := strconv.Atoi(val)
+	if err != nil || p < 1 || p > 65535 {
+		return errors.New(i18n.T("pf.err_invalid_port"))
+	}
+	return nil
+}
+
+// validateBeforeSubmit checks all fields used by submitForm. Returns an
+// error message to show in the form, or empty when ready to submit.
+func (m *portForwardModel) validateBeforeSubmit() string {
+	if err := validateForwardPort(m.localPortVal); err != nil {
+		return err.Error()
+	}
+	if m.typeVal != "dynamic" {
+		if err := validateForwardPort(m.remotePortVal); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
 }

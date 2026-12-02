@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -617,5 +618,154 @@ func TestS3RenameDeletesOldObjectAndDirMarker(t *testing.T) {
 	err = client.Rename(context.Background(), "test-bucket/forbidden.txt", "test-bucket/forbidden2.txt")
 	if err == nil || !strings.Contains(err.Error(), "Forbidden") {
 		t.Fatalf("expected delete failure error, got: %v", err)
+	}
+}
+
+func TestSafeJoinRelRejectsTraversal(t *testing.T) {
+	base := t.TempDir()
+	for _, key := range []string{"../evil.txt", "sub/../../evil", "/abs/evil", `..\evil`} {
+		if _, err := safeJoinRel(base, key); err == nil {
+			t.Errorf("expected %q to be rejected as unsafe", key)
+		}
+	}
+	got, err := safeJoinRel(base, "sub/dir/file.txt")
+	if err != nil {
+		t.Fatalf("valid nested key rejected: %v", err)
+	}
+	want := filepath.Join(base, "sub", "dir", "file.txt")
+	if got != want {
+		t.Fatalf("join mismatch: got %q want %q", got, want)
+	}
+}
+
+// TestDownloadPathRejectsTruncatedObject covers the case the GET response
+// cannot catch on its own: the proxy rewrites Content-Length to match the
+// short body, so only the size from ListObjectsV2 reveals the truncation.
+func TestDownloadPathRejectsTruncatedObject(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "list-type=2"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+<Name>bkt</Name><Prefix>d/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
+<Contents><Key>d/f.txt</Key><Size>1024</Size><LastModified>2026-01-01T12:00:00.000Z</LastModified><ETag>"e"</ETag><StorageClass>STANDARD</StorageClass></Contents>
+</ListBucketResult>`)
+		case r.Method == http.MethodGet:
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("0123456789"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := Connect(s3config.S3Site{Name: "t", Endpoint: ts.URL, AccessKey: "a"}, "s")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	dir := t.TempDir()
+	err = c.DownloadPath(context.Background(), "bkt/d/", dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "download incomplete") {
+		t.Fatalf("expected truncation error, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "f.txt")); !os.IsNotExist(statErr) {
+		t.Fatal("truncated file must not be renamed into place")
+	}
+}
+
+// TestDownloadPathUsesHeadSize covers the single-object branch, where the
+// listing is not consulted and only HEAD exposes the real size.
+func TestDownloadPathUsesHeadSize(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("Content-Length", "1024")
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("0123456789"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := Connect(s3config.S3Site{Name: "t", Endpoint: ts.URL, AccessKey: "a"}, "s")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	local := filepath.Join(t.TempDir(), "f.txt")
+	err = c.DownloadPath(context.Background(), "bkt/obj.txt", local, nil)
+	if err == nil || !strings.Contains(err.Error(), "download incomplete") {
+		t.Fatalf("expected truncation error, got: %v", err)
+	}
+	if _, statErr := os.Stat(local); !os.IsNotExist(statErr) {
+		t.Fatal("truncated file must not be renamed into place")
+	}
+}
+
+// TestDownloadChunkedBodyVerifiedAgainstHead covers the case where the GET
+// response has no Content-Length at all: a well-formed chunked body that ends
+// cleanly means net/http reports no error, and the response header offers no
+// figure to compare against. Only the HEAD size reveals the truncation.
+func TestDownloadChunkedBodyVerifiedAgainstHead(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "1024")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	defer ts.Close()
+
+	c, err := Connect(s3config.S3Site{Name: "t", Endpoint: ts.URL, AccessKey: "a"}, "s")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	local := filepath.Join(t.TempDir(), "o.txt")
+	err = c.DownloadWithProgressCtx(context.Background(), "bkt", "o.txt", local, nil)
+	if err == nil || !strings.Contains(err.Error(), "download incomplete") {
+		t.Fatalf("expected truncation error, got: %v", err)
+	}
+	if _, statErr := os.Stat(local); !os.IsNotExist(statErr) {
+		t.Fatal("truncated file must not be renamed into place")
+	}
+}
+
+// TestDownloadWithoutHeadFallsBackToResponseLength makes sure a server that
+// refuses HEAD does not turn every download into a failure: with no metadata
+// size the check falls back to the response's own Content-Length.
+func TestDownloadWithoutHeadFallsBackToResponseLength(t *testing.T) {
+	body := []byte("0123456789")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer ts.Close()
+
+	c, err := Connect(s3config.S3Site{Name: "t", Endpoint: ts.URL, AccessKey: "a"}, "s")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	local := filepath.Join(t.TempDir(), "o.txt")
+	if err := c.DownloadWithProgressCtx(context.Background(), "bkt", "o.txt", local, nil); err != nil {
+		t.Fatalf("download should succeed when HEAD is unsupported: %v", err)
+	}
+	got, err := os.ReadFile(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(body) {
+		t.Fatalf("content mismatch: %q", got)
 	}
 }

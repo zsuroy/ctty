@@ -27,6 +27,7 @@ import (
 
 	"github.com/zsuroy/ctty/internal/s3config"
 	"github.com/zsuroy/ctty/internal/s3cred"
+	"github.com/zsuroy/ctty/internal/transferpath"
 )
 
 // RemoteEntry represents a remote S3 bucket, prefix (virtual directory), or object.
@@ -686,6 +687,19 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 
 // DownloadWithProgressCtx downloads a single object to localPath, reporting progress.
 func (c *Client) DownloadWithProgressCtx(ctx context.Context, bucket, objectKey, localPath string, onProgress func(done, total int64)) error {
+	// Ask for the size before streaming: a chunked response carries no
+	// Content-Length, and without an independent figure there is nothing to
+	// compare the byte count against.
+	return c.downloadObject(ctx, bucket, objectKey, localPath, c.objectSize(ctx, bucket, objectKey), onProgress)
+}
+
+// downloadObject downloads one object, verifying the byte count against
+// expectedSize when it is known (>= 0). expectedSize comes from a separate
+// metadata source — a ListObjectsV2 <Size> or a HEAD — because comparing the
+// body against the GET response's own Content-Length only proves the
+// response agrees with itself: a proxy that rewrites both still yields a
+// silently truncated file.
+func (c *Client) downloadObject(ctx context.Context, bucket, objectKey, localPath string, expectedSize int64, onProgress func(done, total int64)) error {
 	req, err := c.newRequest(ctx, http.MethodGet, bucket, objectKey, nil, nil)
 	if err != nil {
 		return err
@@ -700,6 +714,12 @@ func (c *Client) DownloadWithProgressCtx(ctx context.Context, bucket, objectKey,
 	}
 
 	total := resp.ContentLength
+	// Prefer the size learned from a separate metadata call (list or HEAD);
+	// fall back to the response header only when nothing else is known.
+	verifyTotal := expectedSize
+	if verifyTotal < 0 {
+		verifyTotal = total
+	}
 	dir := filepath.Dir(localPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
@@ -747,6 +767,13 @@ func (c *Client) DownloadWithProgressCtx(ctx context.Context, bucket, objectKey,
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+
+	// A proxy or a prematurely closed response can truncate the body while
+	// still reporting a 200. Never rename a short file into place.
+	if verifyTotal >= 0 && done != verifyTotal {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("download incomplete: got %d bytes, expected %d", done, verifyTotal)
 	}
 
 	return os.Rename(tmp, localPath)
@@ -810,6 +837,25 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, bucket, o
 	return nil
 }
 
+// objectSize returns the object's size from a HEAD request, or -1 when it
+// cannot be determined. It is deliberately independent of the GET response so
+// a proxy that rewrites Content-Length on both cannot hide a truncation.
+func (c *Client) objectSize(ctx context.Context, bucket, objectKey string) int64 {
+	req, err := c.newRequest(ctx, http.MethodHead, bucket, objectKey, nil, nil)
+	if err != nil {
+		return -1
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return -1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength < 0 {
+		return -1
+	}
+	return resp.ContentLength
+}
+
 // DownloadPath downloads remotePath (file or recursive prefix) to localPath.
 func (c *Client) DownloadPath(ctx context.Context, remotePath, localPath string, onProgress func(done, total int64)) error {
 	bucket, prefix := c.ResolveBucketAndPrefix(remotePath)
@@ -819,6 +865,8 @@ func (c *Client) DownloadPath(ctx context.Context, remotePath, localPath string,
 
 	isDir, err := c.IsRemoteDir(ctx, remotePath)
 	if err == nil && !isDir {
+		// The public helper stats the object itself, so a proxy that
+		// shortens both the body and its Content-Length is still caught.
 		return c.DownloadWithProgressCtx(ctx, bucket, prefix, localPath, onProgress)
 	}
 
@@ -859,12 +907,17 @@ func (c *Client) DownloadPath(ctx context.Context, remotePath, localPath string,
 
 		for _, obj := range res.Contents {
 			rel := strings.TrimPrefix(obj.Key, queryPrefix)
+			destFile, err := safeJoinRel(localPath, rel)
+			if err != nil {
+				return err
+			}
 			if strings.HasSuffix(obj.Key, "/") {
-				_ = os.MkdirAll(filepath.Join(localPath, filepath.FromSlash(rel)), 0755)
+				if err := os.MkdirAll(destFile, 0755); err != nil {
+					return err
+				}
 				continue
 			}
-			destFile := filepath.Join(localPath, filepath.FromSlash(rel))
-			if err := c.DownloadWithProgressCtx(ctx, bucket, obj.Key, destFile, onProgress); err != nil {
+			if err := c.downloadObject(ctx, bucket, obj.Key, destFile, obj.Size, onProgress); err != nil {
 				return err
 			}
 		}
@@ -1286,4 +1339,29 @@ func (c *Client) Close() error {
 		c.httpClient.CloseIdleConnections()
 	}
 	return nil
+}
+
+// safeJoinRel joins a slash-separated object-key suffix onto a local
+// directory, validating each path component so a crafted key cannot escape
+// the download root. This mirrors transferpath.SafeJoin used by the other
+// protocols but allows subdirectories within rel.
+func safeJoinRel(base, rel string) (string, error) {
+	if rel == "" {
+		return "", fmt.Errorf("empty relative object key")
+	}
+	if strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return "", fmt.Errorf("unsafe object key %q: not relative", rel)
+	}
+	cur := base
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		next, err := transferpath.SafeJoin(cur, part)
+		if err != nil {
+			return "", fmt.Errorf("unsafe object key %q: %w", rel, err)
+		}
+		cur = next
+	}
+	return cur, nil
 }

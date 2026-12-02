@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // DefaultPort is the RFC 854 telnet port.
@@ -38,14 +40,11 @@ type Config struct {
 
 // getConfigPath returns the path to the telnet config file.
 func getConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := config.GetcttyConfigDir()
 	if err != nil {
 		return "", err
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "ctty", "telnet.json"), nil
-	}
-	return filepath.Join(home, ".config", "ctty", "telnet.json"), nil
+	return filepath.Join(dir, "telnet.json"), nil
 }
 
 // getConfigDir returns the directory containing the telnet config.

@@ -99,15 +99,11 @@ type Config struct {
 // getConfigPath returns the path to the serial config file.
 // Lives alongside ctty's config dir: ~/.config/ctty/serial.json
 func getConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := config.GetcttyConfigDir()
 	if err != nil {
 		return "", err
 	}
-	// Prefer XDG
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "ctty", "serial.json"), nil
-	}
-	return filepath.Join(home, ".config", "ctty", "serial.json"), nil
+	return filepath.Join(dir, "serial.json"), nil
 }
 
 // getConfigDir returns the directory containing the serial config.

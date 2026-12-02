@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **💾 Host-list sort order is now remembered** — pressing `s`/`r`/`n` used to reset to name sorting on the next launch; the choice is now saved in `config.json`. Search also matches port, `ProxyJump`, `ProxyCommand`, identity file and remote command, not just name/hostname/user/tags.
+- **🗂️ One config directory for every protocol** — Windows used to keep `config.json`/history/credentials in `%APPDATA%\\ctty` while FTP/WebDAV/S3/serial/telnet sites and QuickKey commands lived in `~/.config/ctty`. All files now live in one place (XDG_CONFIG_HOME wins when set), and existing files in the old location are migrated once at startup. Backup and restore therefore keep the whole configuration.
 
 ### Fixed
 
@@ -25,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **🛑 Cancelling an SFTP transfer can no longer hang the browser** — transfers held the client mutex across blocking network IO and only checked cancellation between reads, so both the cancel function and `Close()` waited on a stalled server. Cancellation now closes the SFTP subsystem to wake blocked reads, then recreates it for the next operation.
 - **📦 SFTP transfers are atomic and preserve metadata** — downloads and uploads write to a temporary sibling path and rename on success, so an interrupted transfer no longer leaves a truncated file. Remote mode and modification time are applied where available.
 - **🛟 A damaged `config.json` is backed up instead of silently wiping preferences** — a torn or hand-edited file is copied to `config.json.corrupt-<timestamp>`, replaced with clean defaults, and reported in the TUI instead of only on stderr.
+- **🛡️ Backups no longer claim success when files were skipped** — unreadable config files and credential-export failures are now collected and shown as warnings instead of being silently ignored. Restoring with `--overwrite` keeps a `.bak` of each file it replaces, so an interrupted restore can be rolled back, and a corrupt manifest is reported instead of silently becoming empty.
+- **⌫ SFTP input fields accept Unicode and pasted text** — the mkdir, rename, password and passphrase fields filtered to ASCII and deleted a byte at a time, so Chinese directory names/passwords were impossible to type. They now handle whole runes and multi-character IME/paste input.
+- **📁 FTP recursive upload no longer fails on a concurrent mkdir** — when another transfer created a directory between the existence probe and `MakeDir`, the re-check used a `continue` inside an inner loop and still returned the error. It now treats "the directory now exists" as success regardless of the server's error wording.
+- **📥 S3 and WebDAV can no longer save truncated downloads** — a proxy or early-closed stream that delivered fewer bytes than expected used to be renamed into place and reported as success. The byte count is now compared against a size obtained from a separate metadata call — `Stat` for WebDAV, `ListObjectsV2`/`HEAD` for S3 — so a proxy that rewrites `Content-Length` to match a short body is still caught, and for S3 a chunked response without any length is checked against `HEAD` too. S3 recursive downloads also validate each key segment with `SafeJoin`, closing a path-traversal hole that the other protocols had already fixed.
+- **🌐 WebDAV "skip certificate check" no longer drops proxies** — the custom TLS transport was built from scratch and discarded `HTTP(S)_PROXY`; it now clones the platform defaults while still skipping verification.
+- **🔄 Telnet sends its window size on every resize** — NAWS was only answered when the server explicitly asked (often just once at login), so a later resize left `less`/`vim` using stale dimensions. Once NAWS is negotiated, `SetSize` now pushes the new size immediately, with all peer writes serialized.
+- **🚪 Port-forwarding Ctrl+S no longer bypasses validation** — the shortcut submitted the form directly, so an invalid port was passed to `ssh` and made the whole TUI exit. Both submit paths now validate first and keep the error in the form.
 
 ## [1.4.2] - 2026-11-30
 

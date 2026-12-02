@@ -2,6 +2,7 @@ package webdavclient
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -233,5 +234,56 @@ func TestWebDAVDownloadCancelCtx(t *testing.T) {
 	}
 	if _, err := os.Stat(localFile); !os.IsNotExist(err) {
 		t.Errorf("canceled download file should not exist on disk")
+	}
+}
+
+func TestInsecureTLSTransportKeepsEnvironmentProxy(t *testing.T) {
+	tr := insecureTLSTransport()
+	if tr.Proxy == nil {
+		t.Fatal("custom TLS transport dropped ProxyFromEnvironment")
+	}
+	if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("TLS verification was not disabled on the opt-in transport")
+	}
+}
+
+// TestWebDAVDownloadRejectsTruncatedBody checks that a body shorter than the
+// size reported by Stat is never renamed into place. A proxy that rewrites
+// both the PROPFIND length and Content-Length is still caught, because the
+// comparison uses the Stat value captured before the stream started.
+func TestWebDAVDownloadRejectsTruncatedBody(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "OPTIONS":
+			w.Header().Set("DAV", "1, 2")
+			w.WriteHeader(http.StatusOK)
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(207)
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:"><D:response><D:href>/f.txt</D:href>
+<D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1024</D:getcontentlength></D:prop>
+<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+		case "GET":
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("0123456789"))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := Connect(webdavconfig.WebDAVSite{Name: "t", URL: ts.URL}, "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	local := filepath.Join(t.TempDir(), "f.txt")
+	err = c.DownloadWithProgressCtx(context.Background(), "/f.txt", local, nil)
+	if err == nil || !strings.Contains(err.Error(), "download incomplete") {
+		t.Fatalf("expected truncation error, got: %v", err)
+	}
+	if _, statErr := os.Stat(local); !os.IsNotExist(statErr) {
+		t.Fatal("truncated file must not be renamed into place")
 	}
 }

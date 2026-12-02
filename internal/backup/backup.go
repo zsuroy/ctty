@@ -67,6 +67,10 @@ type BackupResult struct {
 	SizeBytes   int64    `json:"size_bytes"`
 	FilesBacked []string `json:"files_backed"`
 	Encrypted   bool     `json:"encrypted"`
+	// Warnings holds non-fatal problems (e.g. a config file that could not
+	// be read). Callers must display these so a partial backup is not
+	// mistaken for a complete one.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // RestoreOptions configures a restore operation.
@@ -85,6 +89,7 @@ type RestoreResult struct {
 	RestoredFiles []string       `json:"restored_files"`
 	SkippedFiles  []string       `json:"skipped_files"`
 	Manifest      BackupManifest `json:"manifest"`
+	Warnings      []string       `json:"warnings,omitempty"`
 }
 
 // standardConfigFiles lists candidate files inside ctty config directory to back up.
@@ -124,13 +129,18 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 	tarWriter := tar.NewWriter(gzWriter)
 
 	var backedFiles []string
+	var warnings []string
 
 	// 1. Pack standard config files
 	for _, relName := range standardConfigFiles {
 		filePath := filepath.Join(configDir, relName)
 		content, err := os.ReadFile(filePath)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
-			continue // skip if file doesn't exist
+			warnings = append(warnings, fmt.Sprintf("skipped %s: %v", relName, err))
+			continue
 		}
 		if err := writeTarEntry(tarWriter, relName, content); err != nil {
 			return nil, fmt.Errorf("write %s to archive: %w", relName, err)
@@ -142,12 +152,15 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 	hasCreds := false
 	if opts.IncludeCredentials {
 		creds, err := credential.ExportAll()
-		if err == nil && len(creds) > 0 {
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("credentials could not be exported: %v", err))
+		} else if len(creds) > 0 {
 			vaultBytes, err := json.MarshalIndent(creds, "", "  ")
-			if err == nil {
-				if err := writeTarEntry(tarWriter, "vault.json", vaultBytes); err != nil {
-					return nil, fmt.Errorf("write vault to archive: %w", err)
-				}
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("credentials could not be encoded: %v", err))
+			} else if err := writeTarEntry(tarWriter, "vault.json", vaultBytes); err != nil {
+				return nil, fmt.Errorf("write vault to archive: %w", err)
+			} else {
 				backedFiles = append(backedFiles, "vault.json")
 				hasCreds = true
 			}
@@ -238,6 +251,7 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 		SizeBytes:   int64(len(finalPayload)),
 		FilesBacked: backedFiles,
 		Encrypted:   opts.Passphrase != "",
+		Warnings:    warnings,
 	}, nil
 }
 
@@ -298,7 +312,9 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 	}
 
 	if manifestBytes, ok := fileContents["manifest.json"]; ok {
-		_ = json.Unmarshal(manifestBytes, &res.Manifest)
+		if err := json.Unmarshal(manifestBytes, &res.Manifest); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("manifest could not be parsed: %v", err))
+		}
 	}
 
 	for name, content := range fileContents {
@@ -345,6 +361,13 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 			if err := os.MkdirAll(filepath.Dir(targetSSH), 0700); err != nil {
 				return nil, err
 			}
+			if opts.Overwrite {
+				if _, err := os.Stat(targetSSH); err == nil {
+					if err := backupBeforeOverwrite(targetSSH); err != nil {
+						return nil, err
+					}
+				}
+			}
 			if err := os.WriteFile(targetSSH, content, 0600); err != nil {
 				return nil, err
 			}
@@ -365,6 +388,13 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 		if err := os.MkdirAll(filepath.Dir(destPath), 0700); err != nil {
 			return nil, err
 		}
+		if opts.Overwrite {
+			if _, err := os.Stat(destPath); err == nil {
+				if err := backupBeforeOverwrite(destPath); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if err := os.WriteFile(destPath, content, 0600); err != nil {
 			return nil, err
 		}
@@ -372,6 +402,23 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 	}
 
 	return res, nil
+}
+
+// backupBeforeOverwrite keeps a .bak copy of an existing file so an
+// interrupted restore can be rolled back by the user.
+func backupBeforeOverwrite(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s for backup: %w", path, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s for backup: %w", path, err)
+	}
+	if err := os.WriteFile(path+".bak", data, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("backup %s before overwrite: %w", path, err)
+	}
+	return nil
 }
 
 // ExportOptions specifies options for exporting configuration.
