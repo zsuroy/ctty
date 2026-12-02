@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -162,5 +163,88 @@ func TestLayoutGlyphsProbeExactTitleSequence(t *testing.T) {
 	title := "  " + labelTagEmoji + "  Tag Filter"
 	if got := glyphDeltaFor(title); got != 1 {
 		t.Fatalf("glyphDeltaFor(title)=%d want 1", got)
+	}
+}
+
+func TestProbeGlyphsOnTTYUsesAlternateScreen(t *testing.T) {
+	ResetGlyphCalibration()
+	t.Cleanup(ResetGlyphCalibration)
+
+	fake := &fakeProbeTTY{advances: map[string]int{
+		labelTagEmoji: ansi.StringWidth(labelTagEmoji) + 1,
+	}}
+	if !probeGlyphsOnTTY(fake) {
+		t.Fatal("probeGlyphsOnTTY failed against a responsive fake terminal")
+	}
+	out := fake.writeBuf.String()
+	if !strings.HasPrefix(out, glyphProbeBegin) {
+		t.Fatalf("probe must start on the alternate screen, got %q", out[:min(80, len(out))])
+	}
+	if !strings.HasSuffix(out, glyphProbeEnd) {
+		t.Fatalf("probe must leave the alternate screen, tail=%q", out[max(0, len(out)-80):])
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(out, glyphProbeBegin), glyphProbeEnd)
+	if !strings.Contains(inner, "\x1b[6n") {
+		t.Fatal("DSR queries must run while the alternate screen is active")
+	}
+	if strings.Contains(strings.TrimPrefix(out, glyphProbeBegin)[len(inner):], "\x1b[6n") {
+		t.Fatal("DSR queries leaked outside the alternate-screen window")
+	}
+	if glyphDeltaOverride[labelTagEmoji] != 1 {
+		t.Fatalf("delta for label tag = %d, want 1", glyphDeltaOverride[labelTagEmoji])
+	}
+}
+
+func TestProbeGlyphsOnTTYRestoresScreenWhenSilent(t *testing.T) {
+	ResetGlyphCalibration()
+	t.Cleanup(ResetGlyphCalibration)
+
+	var w bytes.Buffer
+	tty := &teeSilent{w: &w}
+	if probeGlyphsOnTTY(tty) {
+		t.Fatal("expected failure against a silent terminal")
+	}
+	out := w.String()
+	if !strings.HasPrefix(out, glyphProbeBegin) || !strings.HasSuffix(out, glyphProbeEnd) {
+		t.Fatalf("silent probe must still restore the primary screen, got %q", out)
+	}
+}
+
+// teeSilent records writes and never answers DSR queries.
+type teeSilent struct{ w *bytes.Buffer }
+
+func (t *teeSilent) Write(p []byte) (int, error) { return t.w.Write(p) }
+func (t *teeSilent) Read(p []byte) (int, error)  { return 0, io.EOF }
+
+func TestFlushProbeInputNilAndPipeAreSafe(t *testing.T) {
+	flushProbeInput(nil)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	// tcflush/FlushConsoleInputBuffer may fail on a pipe; the helper
+	// must still return without panicking so startup cannot crash
+	// when the "tty" is not a real console.
+	flushProbeInput(r)
+}
+
+func TestEnableProbeOutputVTNilIsSafe(t *testing.T) {
+	enableProbeOutputVT(nil)()
+}
+
+func TestGlyphProbeSequencesUseDECSET1049(t *testing.T) {
+	// JediTerm (JetBrains, including pre-2026.3), mintty/Git Bash,
+	// VS Code's xterm-js, and Windows Terminal all implement CSI ?1049h/l
+	// (save cursor, switch to the alternate screen, and restore after).
+	// The wrap is what hides the sample glyphs on every probed terminal,
+	// not just VS Code.
+	if !strings.Contains(glyphProbeBegin, "[?1049h") {
+		t.Fatalf("glyphProbeBegin must enter the alternate screen with CSI ?1049h, got %q", glyphProbeBegin)
+	}
+	if !strings.Contains(glyphProbeEnd, "[?1049l") {
+		t.Fatalf("glyphProbeEnd must leave the alternate screen with CSI ?1049l, got %q", glyphProbeEnd)
 	}
 }

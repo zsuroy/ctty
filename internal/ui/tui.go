@@ -203,26 +203,28 @@ type consoleReadWriter struct {
 func (c consoleReadWriter) Read(p []byte) (int, error)  { return c.in.Read(p) }
 func (c consoleReadWriter) Write(p []byte) (int, error) { return c.out.Write(p) }
 
-// openTTYForCalibration returns the stream to probe plus the file whose
-// descriptor term.MakeRaw must be applied to (the input side).
-func openTTYForCalibration() (tty io.ReadWriter, rawFile *os.File, cleanup func(), err error) {
+// openTTYForCalibration returns the stream to probe, the input file
+// term.MakeRaw / input-flush must be applied to, and the output file
+// that needs virtual-terminal processing enabled on Windows (the same
+// file as input on Unix /dev/tty; CONOUT$ on Windows).
+func openTTYForCalibration() (tty io.ReadWriter, rawFile, outFile *os.File, cleanup func(), err error) {
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err == nil {
-		return f, f, func() { f.Close() }, nil
+		return f, f, f, func() { f.Close() }, nil
 	}
 	if runtime.GOOS == "windows" {
 		in, inErr := os.OpenFile("CONIN$", os.O_RDWR, 0)
 		if inErr != nil {
-			return nil, nil, func() {}, err
+			return nil, nil, nil, func() {}, err
 		}
 		out, outErr := os.OpenFile("CONOUT$", os.O_RDWR, 0)
 		if outErr != nil {
 			in.Close()
-			return nil, nil, func() {}, err
+			return nil, nil, nil, func() {}, err
 		}
-		return consoleReadWriter{in: in, out: out}, in, func() { in.Close(); out.Close() }, nil
+		return consoleReadWriter{in: in, out: out}, in, out, func() { in.Close(); out.Close() }, nil
 	}
-	return nil, nil, func() {}, err
+	return nil, nil, nil, func() {}, err
 }
 
 // calibrateTerminalGlyphs measures the real column advance of the glyphs the
@@ -235,22 +237,22 @@ func calibrateTerminalGlyphs() {
 		return
 	}
 	if isWindowsLegacyConsole() {
-		// Legacy Windows consoles (ConHost, mintty) must NOT be probed
+		// Legacy Windows consoles (classic ConHost) must NOT be probed
 		// at startup. The probe writes sample glyphs and ESC[6n queries
-		// before the TUI owns the screen and before virtual-terminal
-		// output processing is enabled, so ConHost paints the escape
-		// sequences as garbage glyphs; worse, its cursor-position
-		// replies are console input events that can block in cooked
-		// mode until the user presses Enter, and any report that does
-		// arrive is measured against that garbage rendering and
-		// poisons glyphDeltaOverride for the whole session. The static
-		// per-terminal fallback table (windowsLegacyGlyphDelta) covers
-		// these consoles deterministically, with zero startup side
-		// effects. Live probing stays for the IDE terminals it was
-		// built for, where /dev/tty answers DSR properly.
+		// before the TUI owns the screen, and even with VT processing
+		// enabled ConHost's cursor-position replies are console input
+		// events that can block in cooked mode until the user presses
+		// Enter; any report measured against its garbage rendering
+		// would poison glyphDeltaOverride for the whole session. The
+		// static fallback table (windowsLegacyGlyphDelta) covers these
+		// consoles deterministically. Git Bash/mintty, VS Code, and
+		// JetBrains are not legacy consoles and are probed below
+		// (mintty and JediTerm both implement CSI ?1049h, so the
+		// alt-screen wrap hides the sample glyphs the same way it
+		// does in VS Code).
 		return
 	}
-	tty, rawFile, cleanup, err := openTTYForCalibration()
+	tty, rawFile, outFile, cleanup, err := openTTYForCalibration()
 	if err != nil {
 		return
 	}
@@ -260,9 +262,23 @@ func calibrateTerminalGlyphs() {
 		return
 	}
 	defer term.Restore(int(rawFile.Fd()), oldState)
-	CalibrateGlyphAdvances(tty)
-	// The probe wrote to the home position; clear it before the TUI starts.
-	_, _ = io.WriteString(tty, "\x1b[2K\x1b[1;1H")
+	// On Windows the probe uses CONOUT$ before Bubble Tea starts, so
+	// VT processing may still be off; enable it for the duration of
+	// the probe so alt-screen and DSR escapes are not painted literally.
+	restoreVT := enableProbeOutputVT(outFile)
+	defer restoreVT()
+	// The probe must not paint on the primary screen: sample glyphs and
+	// ESC[6n queries flash as garbage in VS Code's integrated terminal
+	// (especially over Remote-SSH, where the burst sits on screen until
+	// the TUI's alt-screen switch arrives). The same path runs for
+	// JetBrains JediTerm and Git Bash/mintty. Run it on the alternate
+	// screen and always restore afterwards, even if a query times out.
+	probeGlyphsOnTTY(tty)
+	// A DSR reply that arrives after the 2s read timeout (common over
+	// a slow Remote-SSH hop) would otherwise stay in the tty/console
+	// input buffer and be read by the TUI as typed garbage. Flush
+	// whatever is left before restoring cooked mode.
+	flushProbeInput(rawFile)
 }
 
 // runTUIModel starts the Bubble Tea program for m in the alt screen. The

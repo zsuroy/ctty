@@ -42,6 +42,23 @@ var layoutGlyphs = func() []string {
 // glyph for the current terminal, filled by CalibrateGlyphAdvances.
 var glyphDeltaOverride = map[string]int{}
 
+// glyphProbeBegin / glyphProbeEnd switch to the alternate screen, hide the
+// cursor, and clear, then undo that after the measurement. The TUI itself
+// also uses the alternate screen, but the probe runs before Bubble Tea
+// starts, so these sequences are paired here.
+const (
+	glyphProbeBegin = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J"
+	glyphProbeEnd   = "\x1b[H\x1b[2J\x1b[?25h\x1b[?1049l"
+)
+
+// probeGlyphsOnTTY measures layout glyphs on the alternate screen so the
+// sample characters never appear on the user's visible terminal.
+func probeGlyphsOnTTY(tty io.ReadWriter) bool {
+	_, _ = io.WriteString(tty, glyphProbeBegin)
+	defer func() { _, _ = io.WriteString(tty, glyphProbeEnd) }()
+	return CalibrateGlyphAdvances(tty)
+}
+
 // CalibrateGlyphAdvances measures the real column advance of every
 // layout-critical glyph in the terminal behind tty and records how it
 // differs from ansi.StringWidth. This replaces per-terminal guesswork: a
