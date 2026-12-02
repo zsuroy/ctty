@@ -1,0 +1,136 @@
+package config
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+// legacyConfigFileNames lists the per-protocol files that historically lived
+// in ~/.config/ctty while the main config lived in %APPDATA%/ctty on Windows.
+// Migrating them makes a single directory authoritative for backups.
+var legacyConfigFileNames = []string{
+	"config.json",
+	"ctty_history.json",
+	"credentials.json",
+	"snippets.json",
+	"serial.json",
+	"serial-prefs.json",
+	"serial-quick.json",
+	"telnet.json",
+	"telnet-prefs.json",
+	"telnet-quick.json",
+	"ftp.json",
+	"s3.json",
+	"webdav.json",
+}
+
+// MigrateLegacyConfigDir moves known config files from the legacy
+// ~/.config/ctty directory into the active config directory. It is a no-op
+// when XDG_CONFIG_HOME is explicitly set (an intentional override), when
+// both paths are the same, or when the destination already exists (never
+// overwrite newer config). Migration failures are returned so callers can
+// surface them without aborting startup.
+func MigrateLegacyConfigDir() []error {
+	// An explicit XDG_CONFIG_HOME means the user chose this directory; do
+	// not pull files in from the default legacy location behind their back.
+	// This also keeps tests isolated when they set XDG_CONFIG_HOME.
+	if os.Getenv("XDG_CONFIG_HOME") != "" {
+		return nil
+	}
+
+	newDir, err := GetcttyConfigDir()
+	if err != nil {
+		return []error{fmt.Errorf("resolve config dir: %w", err)}
+	}
+	oldDir, err := LegacyConfigDir()
+	if err != nil {
+		return []error{fmt.Errorf("resolve legacy config dir: %w", err)}
+	}
+	return migrateDirs(oldDir, newDir)
+}
+
+// migrateDirs performs the actual migration between two explicit directories.
+// Split out from MigrateLegacyConfigDir so the move rules can be exercised on
+// any platform: the %APPDATA% branch only occurs on Windows, and a test that
+// relied on it would skip everywhere else.
+func migrateDirs(oldDir, newDir string) []error {
+	if filepath.Clean(newDir) == filepath.Clean(oldDir) {
+		return nil
+	}
+
+	entries, err := os.ReadDir(oldDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return []error{fmt.Errorf("read legacy config dir: %w", err)}
+	}
+
+	present := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			present[e.Name()] = true
+		}
+	}
+
+	var errs []error
+	for _, name := range legacyConfigFileNames {
+		if !present[name] {
+			continue
+		}
+		src := filepath.Join(oldDir, name)
+		dst := filepath.Join(newDir, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue // destination wins, never clobber
+		} else if !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("stat %s: %w", dst, err))
+			continue
+		}
+		if err := os.MkdirAll(newDir, 0700); err != nil {
+			errs = append(errs, fmt.Errorf("create config dir: %w", err))
+			break
+		}
+		if err := moveOrCopyFile(os.Rename, src, dst); err != nil {
+			errs = append(errs, fmt.Errorf("migrate %s: %w", name, err))
+		}
+	}
+	return errs
+}
+
+// moveOrCopyFile moves src to dst, falling back to copy + remove when rename
+// fails. The rename step is injected so tests can force the cross-device
+// failure path: renaming across filesystems is the only realistic way into the
+// fallback, and it cannot be produced inside a single temp dir.
+func moveOrCopyFile(rename func(oldpath, newpath string) error, src, dst string) error {
+	if err := rename(src, dst); err == nil {
+		return nil
+	}
+	// Cross-device rename fails; fall back to copy + remove.
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return os.Remove(src)
+}

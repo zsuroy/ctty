@@ -71,6 +71,13 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true, // We'll handle errors ourselves
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		// Unify per-protocol config files into one directory before anything
+		// reads them. Windows used to keep the main config in %APPDATA% while
+		// FTP/WebDAV/S3/serial/telnet/snippets lived in ~/.config/ctty, which
+		// made backups silently miss half the user's settings.
+		for _, err := range config.MigrateLegacyConfigDir() {
+			fmt.Fprintf(os.Stderr, "Warning: config migration: %v\n", err)
+		}
 		if langFlag != "" {
 			i18n.Init(langFlag)
 		} else {

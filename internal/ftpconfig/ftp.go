@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // DefaultPort is the standard FTP control port.
@@ -35,14 +37,11 @@ type Config struct {
 }
 
 func getConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := config.GetcttyConfigDir()
 	if err != nil {
 		return "", err
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "ctty", "ftp.json"), nil
-	}
-	return filepath.Join(home, ".config", "ctty", "ftp.json"), nil
+	return filepath.Join(dir, "ftp.json"), nil
 }
 
 func getConfigDir() (string, error) {

@@ -67,27 +67,37 @@ func GetcttyConfigDir() (string, error) {
 		return "", err
 	}
 
+	// XDG_CONFIG_HOME wins on every platform. This keeps all of ctty's
+	// per-user files in one directory and lets tests isolate cleanly by
+	// setting a single variable. When it is unset, Windows uses %APPDATA%
+	// and everything else uses ~/.config, as before.
 	var configDir string
-	switch runtime.GOOS {
-	case "windows":
-		// Use %APPDATA%/ctty on Windows
+	if xdgConfigDir := os.Getenv("XDG_CONFIG_HOME"); xdgConfigDir != "" {
+		configDir = filepath.Join(xdgConfigDir, "ctty")
+	} else if runtime.GOOS == "windows" {
 		appData := os.Getenv("APPDATA")
 		if appData != "" {
 			configDir = filepath.Join(appData, "ctty")
 		} else {
 			configDir = filepath.Join(homeDir, ".config", "ctty")
 		}
-	default:
-		// Use XDG Base Directory specification
-		xdgConfigDir := os.Getenv("XDG_CONFIG_HOME")
-		if xdgConfigDir != "" {
-			configDir = filepath.Join(xdgConfigDir, "ctty")
-		} else {
-			configDir = filepath.Join(homeDir, ".config", "ctty")
-		}
+	} else {
+		configDir = filepath.Join(homeDir, ".config", "ctty")
 	}
 
 	return configDir, nil
+}
+
+// LegacyConfigDir is the directory ctty used before all per-protocol files
+// were unified. Historically FTP/WebDAV/S3/serial/telnet/snippets were
+// written here while the main config lived in %APPDATA% on Windows, so
+// backups that only walked GetcttyConfigDir silently missed them.
+func LegacyConfigDir() (string, error) {
+	homeDir, err := getHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(homeDir, ".config", "ctty"), nil
 }
 
 // GetcttyBackupDir returns the ctty backup directory

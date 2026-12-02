@@ -278,3 +278,21 @@ func TestParseHostPort(t *testing.T) {
 		})
 	}
 }
+
+func TestNAWSPushedOnEnableAndResize(t *testing.T) {
+	conn := newChanConn()
+	s := NewSession(conn)
+
+	// Before NAWS is enabled, resizing must not emit anything.
+	s.SetSize(100, 40)
+	expectSilence(t, conn.out, "SetSize before NAWS enabled")
+
+	// Accepting DO NAWS pushes the current size right away.
+	_ = s.Feed([]byte{iacIAC, iacDO, optNAWS})
+	expectReply(t, conn.out, []byte{iacIAC, iacWILL, optNAWS}, "WILL NAWS")
+	expectReply(t, conn.out, []byte{iacIAC, iacSB, optNAWS, 0, 100, 0, 40, iacIAC, iacSE}, "initial NAWS")
+
+	// A later resize is advertised without waiting for a server query.
+	s.SetSize(120, 50)
+	expectReply(t, conn.out, []byte{iacIAC, iacSB, optNAWS, 0, 120, 0, 50, iacIAC, iacSE}, "resized NAWS")
+}

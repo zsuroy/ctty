@@ -66,6 +66,7 @@ func runBackup(cmd *cobra.Command, args []string) {
 			"size_bytes":   res.SizeBytes,
 			"files_backed": res.FilesBacked,
 			"encrypted":    res.Encrypted,
+			"warnings":     res.Warnings,
 		}, "", "  ")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", err)
@@ -83,6 +84,12 @@ func runBackup(cmd *cobra.Command, args []string) {
 		fmt.Printf("  Encrypted: %s\n", encStr)
 		if len(res.FilesBacked) > 0 {
 			fmt.Printf("  Contents:  %s\n", strings.Join(res.FilesBacked, ", "))
+		}
+		if len(res.Warnings) > 0 {
+			fmt.Fprintln(os.Stderr, "Warnings:")
+			for _, w := range res.Warnings {
+				fmt.Fprintf(os.Stderr, "  - %s\n", w)
+			}
 		}
 	}
 }

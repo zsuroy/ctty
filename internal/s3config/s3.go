@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // S3Site represents a saved S3 connection configuration.
@@ -34,14 +36,11 @@ type Config struct {
 }
 
 func getConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := config.GetcttyConfigDir()
 	if err != nil {
 		return "", err
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "ctty", "s3.json"), nil
-	}
-	return filepath.Join(home, ".config", "ctty", "s3.json"), nil
+	return filepath.Join(dir, "s3.json"), nil
 }
 
 func getConfigDir() (string, error) {

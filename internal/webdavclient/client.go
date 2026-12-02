@@ -44,10 +44,7 @@ func Connect(site webdavconfig.WebDAVSite, password string) (*Client, error) {
 	c := gowebdav.NewClient(site.URL, site.User, password)
 
 	if site.InsecureTLS {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		}
-		c.SetTransport(tr)
+		c.SetTransport(insecureTLSTransport())
 	}
 	c.SetTimeout(30 * time.Second)
 
@@ -66,13 +63,20 @@ func Probe(site webdavconfig.WebDAVSite, timeout time.Duration) error {
 	pw, _ := webdavcred.GetPassword(site.Name)
 	c := gowebdav.NewClient(site.URL, site.User, pw)
 	if site.InsecureTLS {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		}
-		c.SetTransport(tr)
+		c.SetTransport(insecureTLSTransport())
 	}
 	c.SetTimeout(timeout)
 	return c.Connect()
+}
+
+// insecureTLSTransport keeps the platform defaults (notably
+// ProxyFromEnvironment) while skipping certificate verification. Building a
+// bare &http.Transport used to drop HTTP(S)_PROXY, which broke self-signed
+// NAS boxes behind a corporate proxy.
+func insecureTLSTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 — explicit user opt-in
+	return tr
 }
 
 // List returns the directory entries at remotePath.
@@ -164,6 +168,13 @@ func (c *Client) DownloadWithProgressCtx(ctx context.Context, remotePath, localP
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+
+	// A WebDAV server or reverse proxy may close the stream early. A short
+	// body must not be renamed into place and reported as a success.
+	if total >= 0 && done != total {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("download incomplete: got %d bytes, expected %d", done, total)
 	}
 
 	return os.Rename(tmp, localPath)

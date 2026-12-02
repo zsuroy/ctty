@@ -1343,18 +1343,38 @@ func (m *sftpFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.mkdirCmd(path.Join(m.cwd, dirName))
 
 	case "backspace":
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
-		}
+		m.inputBuffer = popInputRune(m.inputBuffer)
 		return m, nil
 
 	default:
-		// Only accept printable characters
-		if len(key) == 1 && key[0] >= 32 && key[0] < 127 {
-			m.inputBuffer += key
-		}
+		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
 		return m, nil
 	}
+}
+
+// popInputRune removes one Unicode code point, never a byte, so a multibyte
+// character is not left half-cut (which broke CJK passwords).
+func popInputRune(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	return string(r[:len(r)-1])
+}
+
+// appendInputRunes accepts the whole rune sequence of a key event. A paste
+// from an IME can deliver several characters at once; accepting only a
+// single rune silently dropped the rest.
+func appendInputRunes(s string, msg tea.KeyMsg) string {
+	if msg.Type != tea.KeyRunes || len(msg.Runes) == 0 {
+		return s
+	}
+	for _, r := range msg.Runes {
+		if r >= 32 && r != 127 { // printable, including non-ASCII
+			s += string(r)
+		}
+	}
+	return s
 }
 
 func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1403,15 +1423,11 @@ func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.renameCmd(oldName, path.Join(m.cwd, oldName), path.Join(m.cwd, newName))
 
 	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
+		m.inputBuffer = popInputRune(m.inputBuffer)
 		return m, nil
 
 	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
+		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
 		return m, nil
 	}
 }
@@ -1475,15 +1491,11 @@ func (m *sftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		}
 
 	case "backspace":
-		if len(m.inputBuffer) > 0 {
-			m.inputBuffer = m.inputBuffer[:len(m.inputBuffer)-1]
-		}
+		m.inputBuffer = popInputRune(m.inputBuffer)
 		return m, nil
 
 	default:
-		if len(key) == 1 && key[0] >= 32 && key[0] < 127 {
-			m.inputBuffer += key
-		}
+		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
 		return m, nil
 	}
 }

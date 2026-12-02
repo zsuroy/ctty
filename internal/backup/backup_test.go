@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -160,5 +161,72 @@ func TestExportData(t *testing.T) {
 
 	if !strings.Contains(string(sshData), "Host test-node") || !strings.Contains(string(sshData), "Port 2222") {
 		t.Fatalf("unexpected ssh format export: %s", string(sshData))
+	}
+}
+
+func TestBackupReportsUnreadableFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows/Administrator does not enforce Unix permission bits.
+		t.Skip("permission bits are not enforced on Windows")
+	}
+	tmpDir := t.TempDir()
+	configDir := filepath.Join(tmpDir, "ctty_config")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{}`), 0000); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := CreateBackup(BackupOptions{
+		OutputFile: filepath.Join(tmpDir, "b.tar.gz"),
+		ConfigDir:  configDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("expected a warning for an unreadable config file")
+	}
+}
+
+func TestRestoreOverwriteKeepsBackup(t *testing.T) {
+	tmpDir := t.TempDir()
+	configDir := filepath.Join(tmpDir, "ctty_config")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"lang":"old"}`)
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	backupFile := filepath.Join(tmpDir, "b.tar.gz")
+	if _, err := CreateBackup(BackupOptions{OutputFile: backupFile, ConfigDir: configDir}); err != nil {
+		t.Fatal(err)
+	}
+	// Change the on-disk file so overwrite has something to preserve.
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{"lang":"new"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RestoreBackup(RestoreOptions{
+		BackupFile: backupFile,
+		TargetDir:  configDir,
+		Overwrite:  true,
+	}); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	stab, err := os.ReadFile(filepath.Join(configDir, "config.json.bak"))
+	if err != nil {
+		t.Fatalf("expected .bak file: %v", err)
+	}
+	// The .bak holds what was on disk right before the overwrite, while
+	// config.json itself now holds the archived copy.
+	if string(stab) != `{"lang":"new"}` {
+		t.Fatalf("bak content mismatch: %s", stab)
+	}
+	restored, err := os.ReadFile(filepath.Join(configDir, "config.json"))
+	if err != nil || string(restored) != string(original) {
+		t.Fatalf("restored content mismatch: %s (%v)", restored, err)
 	}
 }
