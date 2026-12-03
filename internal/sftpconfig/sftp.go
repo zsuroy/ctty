@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
@@ -93,8 +94,10 @@ var runSSHG = func(hostName, configFile string) ([]byte, error) {
 // dialAgent is a seam for tests; it dials the platform SSH agent endpoint.
 var dialAgent = dialSSHAgent
 
-// sshDial is a seam for tests; production dials the SSH server.
-var sshDial = ssh.Dial
+// sshDial is a seam for tests; production dials the SSH server and applies
+// cfg.Timeout to both the TCP connect and the SSH handshake. ssh.Dial only
+// bounds the TCP connect.
+var sshDial = dialSSH
 
 // The remaining seams let tests exercise ProxyJump chaining without opening
 // real sockets or performing a real SSH handshake.
@@ -102,6 +105,66 @@ var newSSHClientConn = ssh.NewClientConn
 var newSSHClient = ssh.NewClient
 var dialViaClient = func(c *ssh.Client, addr string) (net.Conn, error) {
 	return c.Dial("tcp", addr)
+}
+
+func handshakeTimeout(cfg *ssh.ClientConfig) time.Duration {
+	if cfg != nil && cfg.Timeout > 0 {
+		return cfg.Timeout
+	}
+	return 15 * time.Second
+}
+
+// dialSSH is like ssh.Dial, but cfg.Timeout also bounds the SSH handshake.
+// ssh.Dial only passes Timeout to net.DialTimeout; NewClientConn ignores it,
+// so a peer that accepts TCP and stays silent would hang the TUI forever.
+func dialSSH(network, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	timeout := handshakeTimeout(cfg)
+	conn, err := net.DialTimeout(network, addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cc, chans, reqs, err := clientConnWithTimeout(conn, addr, cfg, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return newSSHClient(cc, chans, reqs), nil
+}
+
+// clientConnWithTimeout runs NewClientConn with a handshake deadline.
+// SetDeadline is applied when the conn supports it; a watchdog still closes
+// the conn, because a ProxyJump tunnel (client.Dial) may ignore deadlines.
+func clientConnWithTimeout(conn net.Conn, addr string, cfg *ssh.ClientConfig, timeout time.Duration) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	var timedOut atomic.Bool
+	watchdog := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		_ = conn.Close()
+	})
+	cc, chans, reqs, err := newSSHClientConn(conn, addr, cfg)
+	watchdog.Stop()
+	if err != nil {
+		_ = conn.Close()
+		if timedOut.Load() || isHandshakeTimeout(err) {
+			return nil, nil, nil, fmt.Errorf("ssh handshake with %s timed out after %s: %w", addr, timeout, err)
+		}
+		return nil, nil, nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return cc, chans, reqs, nil
+}
+
+func isHandshakeTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // applyOptionsHostKeySettings extracts StrictHostKeyChecking and
@@ -501,7 +564,7 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 				var cc ssh.Conn
 				var chans <-chan ssh.NewChannel
 				var reqs <-chan *ssh.Request
-				cc, chans, reqs, err = newSSHClientConn(conn, addr, cfg)
+				cc, chans, reqs, err = clientConnWithTimeout(conn, addr, cfg, handshakeTimeout(cfg))
 				if err == nil {
 					client = newSSHClient(cc, chans, reqs)
 				} else {
@@ -532,7 +595,7 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 		closeJumps()
 		return nil, nil, fmt.Errorf("failed to connect to %s through ProxyJump: %w", targetAddr, err)
 	}
-	cc, chans, reqs, err := newSSHClientConn(conn, targetAddr, targetCfg)
+	cc, chans, reqs, err := clientConnWithTimeout(conn, targetAddr, targetCfg, handshakeTimeout(targetCfg))
 	if err != nil {
 		_ = conn.Close()
 		closeJumps()
@@ -687,15 +750,9 @@ func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConf
 
 	addr := net.JoinHostPort(eff.hostname, eff.port)
 	// NewClientConn has no Timeout of its own; a stalled proxy must not hang
-	// the TUI forever, so close the transport if the handshake runs long.
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	watchdog := time.AfterFunc(timeout, func() { _ = pc.Close() })
-
-	cc, chans, reqs, err := newSSHClientConn(pc, addr, cfg)
-	watchdog.Stop()
+	// the TUI forever. clientConnWithTimeout sets a deadline when the
+	// transport supports it and always runs a watchdog Close.
+	cc, chans, reqs, err := clientConnWithTimeout(pc, addr, cfg, handshakeTimeout(cfg))
 	if err != nil {
 		detail := pc.stderr.String()
 		_ = pc.Close()
