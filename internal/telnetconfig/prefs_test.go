@@ -89,6 +89,8 @@ func TestTelnetPrefsLineEndingNormalize(t *testing.T) {
 func TestTelnetPrefsLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 
 	// Missing file returns defaults without creating anything.
 	p, err := LoadTelnetPrefs()
@@ -127,6 +129,8 @@ func TestTelnetPrefsLoadSaveRoundTrip(t *testing.T) {
 func TestTelnetPrefsMalformedFallsBack(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	path := filepath.Join(dir, "ctty", "telnet-prefs.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
@@ -146,6 +150,8 @@ func TestTelnetPrefsMalformedFallsBack(t *testing.T) {
 func TestTelnetPrefsSaveNormalizesOnDisk(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	// Save an out-of-range value; it must be clamped before writing.
 	if err := SaveTelnetPrefs(TelnetPrefs{IntervalMs: 5, MaxLines: 999999}); err != nil {
 		t.Fatalf("save: %v", err)
@@ -167,6 +173,8 @@ func TestTelnetPrefsCrlfDefaultAndLegacy(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	// Simulate a pre-CRLF config file that has no "crlf" key.
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
@@ -200,6 +208,8 @@ func TestTelnetPrefsCrlfDefaultAndLegacy(t *testing.T) {
 
 func TestTelnetPrefsDisplayRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	p := DefaultTelnetPrefs()
 	if p.HexView || p.ShowPrefix {
 		t.Fatalf("display defaults = hex:%v prefix:%v, want false/false", p.HexView, p.ShowPrefix)
@@ -219,6 +229,8 @@ func TestTelnetPrefsDisplayRoundTrip(t *testing.T) {
 	// An old file without show_prefix must keep the off default.
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
@@ -234,6 +246,8 @@ func TestTelnetPrefsDisplayRoundTrip(t *testing.T) {
 
 func TestTelnetPrefsQuickLabelRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	p := DefaultTelnetPrefs()
 	if !p.ShowQuickLabel {
 		t.Fatal("telnet has always echoed quick-command labels; default must be on")
@@ -250,6 +264,8 @@ func TestTelnetPrefsQuickLabelRoundTrip(t *testing.T) {
 	// A config written before the key existed keeps the historical on default.
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
@@ -320,6 +336,8 @@ func TestResolveQuickKey(t *testing.T) {
 func TestTelnetPrefsAnsiColorDefaultsOnForOldConfigs(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	path := filepath.Join(dir, "ctty", "telnet-prefs.json")
 
 	// A file written before ansi_color existed must keep the true default.

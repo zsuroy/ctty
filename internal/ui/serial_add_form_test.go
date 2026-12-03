@@ -9,6 +9,8 @@ import (
 func TestSerialAddFormPersistsConnectMode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	f := newSerialAddForm(NewStyles(80), 80, 24, []string{"COM7"})
@@ -30,6 +32,8 @@ func TestSerialAddFormPersistsConnectMode(t *testing.T) {
 func TestSerialAddFormDefaultsToInherit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	f := newSerialAddForm(NewStyles(80), 80, 24, []string{"COM7"})

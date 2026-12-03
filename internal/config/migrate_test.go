@@ -4,17 +4,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
-func TestMigrateLegacyConfigDir(t *testing.T) {
-	// Explicit XDG_CONFIG_HOME disables migration (also keeps tests isolated).
-	t.Setenv("XDG_CONFIG_HOME", "")
-
+// TestMigrateConfigDirsWindowsLayout drives the full Windows migration with
+// explicit inputs instead of environment variables. The old version of this
+// test skipped on every non-Windows host, so the %APPDATA% branch — the only
+// one where legacy and active directories differ, and therefore the only one
+// that migrates anything — never ran on the Linux CI.
+func TestMigrateConfigDirsWindowsLayout(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	appData := t.TempDir()
 
 	legacyDir := filepath.Join(home, ".config", "ctty")
 	if err := os.MkdirAll(legacyDir, 0700); err != nil {
@@ -24,15 +24,9 @@ func TestMigrateLegacyConfigDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacyDir, "ftp.json"), payload, 0600); err != nil {
 		t.Fatal(err)
 	}
+
 	// A newer file in the destination must never be overwritten.
-	var activeDir string
-	if runtime.GOOS == "windows" {
-		appData := t.TempDir()
-		t.Setenv("APPDATA", appData)
-		activeDir = filepath.Join(appData, "ctty")
-	} else {
-		t.Skip("active directory equals legacy directory on non-Windows without XDG")
-	}
+	activeDir := filepath.Join(appData, "ctty")
 	if err := os.MkdirAll(activeDir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +39,7 @@ func TestMigrateLegacyConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if errs := MigrateLegacyConfigDir(); len(errs) != 0 {
+	if errs := migrateConfigDirs("windows", home, appData, ""); len(errs) != 0 {
 		t.Fatalf("unexpected migration errors: %v", errs)
 	}
 
@@ -68,24 +62,212 @@ func TestMigrateLegacyConfigDir(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyConfigDirSkippedWithXDG(t *testing.T) {
-	// Explicit XDG_CONFIG_HOME means the user chose the directory; nothing
-	// should be pulled in from the legacy location.
+// TestMigrateConfigDirsWindowsWithXDG covers the case that regressed: a
+// Windows user who had XDG_CONFIG_HOME set. Older releases wrote the protocol
+// stores under $XDG_CONFIG_HOME/ctty while keeping config.json, history and
+// credentials in %APPDATA%\ctty, so the migration must read from the XDG
+// directory and write to %APPDATA%.
+func TestMigrateConfigDirsWindowsWithXDG(t *testing.T) {
+	home := t.TempDir()
+	appData := t.TempDir()
+	xdg := t.TempDir()
+
+	legacyDir := filepath.Join(xdg, "ctty")
+	if err := os.MkdirAll(legacyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"sites":[{"name":"xdg-site"}]}`)
+	if err := os.WriteFile(filepath.Join(legacyDir, "ftp.json"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if errs := migrateConfigDirs("windows", home, appData, xdg); len(errs) != 0 {
+		t.Fatalf("unexpected migration errors: %v", errs)
+	}
+
+	got, err := os.ReadFile(filepath.Join(appData, "ctty", "ftp.json"))
+	if err != nil {
+		t.Fatalf("file under XDG_CONFIG_HOME was not migrated: %v", err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("migrated content mismatch: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "ctty", "ftp.json")); !os.IsNotExist(err) {
+		t.Fatal("migration should read the XDG directory, not ~/.config/ctty")
+	}
+}
+
+// TestActiveConfigDir covers the per-platform resolution rules. It calls the
+// pure helper rather than GetcttyConfigDir so the Windows branch runs on the
+// Linux CI, where a runtime.GOOS-keyed rule would never execute. The bug this
+// guards is XDG_CONFIG_HOME being honoured on Windows: it moved config.json,
+// history and credentials out of %APPDATA%\ctty, where earlier releases had
+// written them.
+func TestActiveConfigDir(t *testing.T) {
+	home := filepath.Join("home", "user")
+	appData := filepath.Join("AppData", "Roaming")
+	xdg := filepath.Join("xdg", "config")
+
+	tests := []struct {
+		name    string
+		goos    string
+		home    string
+		appData string
+		xdg     string
+		want    string
+	}{
+		{
+			name: "windows prefers APPDATA", goos: "windows",
+			home: home, appData: appData,
+			want: filepath.Join(appData, "ctty"),
+		},
+		{
+			name: "windows ignores XDG_CONFIG_HOME", goos: "windows",
+			home: home, appData: appData, xdg: xdg,
+			want: filepath.Join(appData, "ctty"),
+		},
+		{
+			name: "windows falls back to home when APPDATA is empty", goos: "windows",
+			home: home, xdg: xdg,
+			want: filepath.Join(home, ".config", "ctty"),
+		},
+		{
+			name: "unix honours XDG_CONFIG_HOME", goos: "linux",
+			home: home, xdg: xdg,
+			want: filepath.Join(xdg, "ctty"),
+		},
+		{
+			name: "unix defaults to ~/.config", goos: "darwin",
+			home: home,
+			want: filepath.Join(home, ".config", "ctty"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := activeConfigDir(tc.goos, tc.home, tc.appData, tc.xdg); got != tc.want {
+				t.Fatalf("activeConfigDir() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLegacyConfigDirsFollowsOldStoreRules locks in that the candidate list
+// reproduces how the old code resolved paths. It disagreed with itself: the
+// per-protocol stores honoured XDG_CONFIG_HOME on every platform, while
+// snippets.json was hardcoded to ~/.config/ctty. Both directories must be
+// candidates, XDG first, or a Unix user with XDG set loses their snippets.
+func TestLegacyConfigDirsFollowsOldStoreRules(t *testing.T) {
+	home := filepath.Join("home", "user")
+	xdg := filepath.Join("xdg", "config")
+	homeDir := filepath.Join(home, ".config", "ctty")
+
+	got := legacyConfigDirs(home, xdg)
+	want := []string{filepath.Join(xdg, "ctty"), homeDir}
+	if len(got) != len(want) {
+		t.Fatalf("legacyConfigDirs() with XDG = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("legacyConfigDirs() with XDG[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	got = legacyConfigDirs(home, "")
+	if len(got) != 1 || got[0] != homeDir {
+		t.Fatalf("legacyConfigDirs() without XDG = %v, want [%s]", got, homeDir)
+	}
+
+	// XDG pointing back at ~/.config must not produce a duplicate candidate;
+	// the second entry would migrate the same files twice.
+	if got = legacyConfigDirs(home, filepath.Join(home, ".config")); len(got) != 1 {
+		t.Fatalf("legacyConfigDirs() with XDG=~/.config = %v, want a single entry", got)
+	}
+}
+
+// TestMigrateLegacyConfigDirUnixXDGFindsSnippets is the regression test for the
+// split the old code left behind on Unix: protocol stores honoured
+// XDG_CONFIG_HOME while snippets.json was hardcoded to ~/.config/ctty. Migrating
+// only the XDG directory would strand every saved snippet. The env wiring is
+// exercised here; the directory rules themselves are covered by the pure-function
+// tests.
+func TestMigrateLegacyConfigDirUnixXDGFindsSnippets(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME; point
+	// both at the same root so the active directory is predictable everywhere.
+	t.Setenv("APPDATA", xdg)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	dst := filepath.Join(xdg, "ctty")
-	if err := os.MkdirAll(dst, 0700); err != nil {
+	active := filepath.Join(xdg, "ctty")
+	stranded := filepath.Join(home, ".config", "ctty")
+	if err := os.MkdirAll(stranded, 0700); err != nil {
 		t.Fatal(err)
 	}
+	payload := []byte(`[{"name":"uptime","command":"uptime"}]`)
+	if err := os.WriteFile(filepath.Join(stranded, "snippets.json"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	if errs := MigrateLegacyConfigDir(); len(errs) != 0 {
 		t.Fatalf("unexpected migration errors: %v", errs)
 	}
-	if _, err := os.Stat(filepath.Join(dst, "ftp.json")); !os.IsNotExist(err) {
-		t.Fatal("migration should be skipped when XDG_CONFIG_HOME is set")
+
+	got, err := os.ReadFile(filepath.Join(active, "snippets.json"))
+	if err != nil {
+		t.Fatalf("snippets stranded in ~/.config/ctty were not migrated: %v", err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("migrated snippets mismatch: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(stranded, "snippets.json")); !os.IsNotExist(err) {
+		t.Fatal("legacy snippets should be removed after migration")
+	}
+}
+
+// TestMigrateConfigDirsSkipsActiveCandidate pins that a legacy candidate equal
+// to the active directory is a no-op rather than a self-move, and that the
+// remaining candidates still migrate. On Unix with XDG set the active directory
+// is the first candidate, so this path runs on every platform's CI.
+func TestMigrateConfigDirsSkipsActiveCandidate(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	appData := t.TempDir()
+
+	// On Unix the active dir is $XDG/ctty, which is also the first candidate;
+	// migrating it must be a no-op rather than a self-move.
+	active := filepath.Join(xdg, "ctty")
+	if err := os.MkdirAll(active, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(active, "ftp.json"), []byte(`{"sites":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stranded := filepath.Join(home, ".config", "ctty")
+	if err := os.MkdirAll(stranded, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stranded, "s3.json"), []byte(`{"sites":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if errs := migrateConfigDirs("linux", home, appData, xdg); len(errs) != 0 {
+		t.Fatalf("unexpected migration errors: %v", errs)
+	}
+
+	// The file already in the active dir must survive untouched.
+	if _, err := os.Stat(filepath.Join(active, "ftp.json")); err != nil {
+		t.Fatalf("active file vanished: %v", err)
+	}
+	// The stranded file must be pulled in from the second candidate.
+	if _, err := os.Stat(filepath.Join(active, "s3.json")); err != nil {
+		t.Fatalf("second candidate was not migrated: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stranded, "s3.json")); !os.IsNotExist(err) {
+		t.Fatal("source should be removed after migration")
 	}
 }
 

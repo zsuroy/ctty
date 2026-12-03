@@ -31,6 +31,8 @@ func TestTelnetQuickCmdDefaults(t *testing.T) {
 func TestTelnetQuickCmdLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 
 	// Missing file returns defaults without creating anything.
 	cmds, err := LoadTelnetQuickCmds()
@@ -65,6 +67,8 @@ func TestTelnetQuickCmdLoadSaveRoundTrip(t *testing.T) {
 func TestTelnetQuickCmdEmptyFileFallsBack(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)

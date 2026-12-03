@@ -42,8 +42,9 @@ var s3Cmd = &cobra.Command{
 	Short: "Open S3 site manager / browser, or query saved S3 sites",
 	Long: `Open the S3 site manager TUI, query saved sites, or browse/transfer via S3-compatible storage.
 
-Site inventory: ~/.config/ctty/s3.json
-Secret keys (encrypted vault): ~/.config/ctty/credentials.json under s3: names.
+Site inventory: s3.json in ctty's config directory (~/.config/ctty on Unix,
+%APPDATA%\ctty on Windows).
+Secret keys (encrypted vault): credentials.json under s3: names.
 
 Forms:
   ctty s3                                List and manage saved S3 sites (TUI)

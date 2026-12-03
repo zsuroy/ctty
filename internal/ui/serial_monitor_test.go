@@ -22,6 +22,8 @@ func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "ctty-ui-test-")
 	if err == nil {
 		_ = os.Setenv("XDG_CONFIG_HOME", dir)
+		// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+		_ = os.Setenv("APPDATA", dir)
 	}
 	code := m.Run()
 	if dir != "" {
@@ -516,6 +518,8 @@ func TestSerialOnlyEscFromMonitorQuitsProgram(t *testing.T) {
 
 func TestSerialSettingsOpenEditAndApply(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	// F10 opens the settings page without touching the live session.
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
@@ -561,6 +565,8 @@ func TestSerialSettingsOpenEditAndApply(t *testing.T) {
 
 func TestSerialSettingsCancelLeavesSessionUntouched(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
 	m, _ = m.updateSettings(tea.KeyMsg{Type: tea.KeyRight}) // toggle HexView draft
@@ -579,6 +585,8 @@ func TestSerialSettingsCancelLeavesSessionUntouched(t *testing.T) {
 
 func TestSerialSettingsBufferCapApplied(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.maxLines = 3
 	m.appendRx([]byte("1\n2\n3\n4\n5\n"))
@@ -589,6 +597,8 @@ func TestSerialSettingsBufferCapApplied(t *testing.T) {
 
 func TestSerialMonitorFollowPauseOnScroll(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.appendRx([]byte("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n"))
 	if !m.rxFollow {
@@ -623,6 +633,8 @@ func TestSerialMonitorFollowPauseOnScroll(t *testing.T) {
 
 func TestSerialMonitorClearResumesFollow(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.appendRx([]byte("a\nb\nc\n"))
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyPgUp})
@@ -657,6 +669,8 @@ func TestFitStatusRowTwoPanes(t *testing.T) {
 
 func TestSerialQuickCmdLabelShownInTxLine(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.port = &fakeSerialPort{}
 	m.quickCmds = []serialconfig.QuickCmd{
@@ -675,6 +689,8 @@ func TestSerialQuickCmdLabelShownInTxLine(t *testing.T) {
 
 func TestSerialQuickLabelSwitchHidesBracketPrefix(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.port = &fakeSerialPort{}
 	m.quickCmds = []serialconfig.QuickCmd{{Label: "AT+RST", Value: "AT+RST"}}
@@ -705,6 +721,8 @@ func TestSerialQuickLabelSwitchHidesBracketPrefix(t *testing.T) {
 
 func TestSerialQuickLabelSettingAppliesAndPersists(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
 	for i := 0; i < settingShowQuickLabel; i++ {
@@ -730,6 +748,8 @@ func TestSerialQuickLabelSettingAppliesAndPersists(t *testing.T) {
 
 func TestSerialEmptyHintAndHistPreview(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	dev := serialconfig.SerialDevice{Name: "console", Device: "COM3", BaudRate: 115200, DataBits: 8, Parity: "none", StopBits: 1}
 	m := newSerialMonitor(NewStyles(80), 80, 24, dev)
 	m.port = &fakeSerialPort{}
@@ -761,6 +781,8 @@ func makeQuickLabels(n int) []serialconfig.QuickCmd {
 
 func TestQuickPagingNavigation(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickKey = serialconfig.QuickKeyAlt // Ctrl+arrow is an Option alias only in Option mode
 	m.quickCmds = makeQuickLabels(20)     // 3 pages: 0-7, 8-15, 16-19
@@ -830,6 +852,8 @@ func TestQuickPagingNavigation(t *testing.T) {
 
 func TestQuickPageKeySwitch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickKey = serialconfig.QuickKeyAlt
 	m.quickCmds = makeQuickLabels(20)
@@ -890,6 +914,8 @@ func TestQuickPageKeySwitch(t *testing.T) {
 
 func TestAltQuickFiresCurrentPage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.setLineEnd("none")
 	port := &fakeSerialPort{}
@@ -920,6 +946,8 @@ func TestAltQuickFiresCurrentPage(t *testing.T) {
 
 func TestQuickBarPageLocalNumbersAndBlankSlots(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickCmds = makeQuickLabels(20) // 3 pages: 8 + 8 + 4
 	m.clampQuick()
@@ -962,6 +990,8 @@ func TestQuickBarPageLocalNumbersAndBlankSlots(t *testing.T) {
 
 func TestQuickEditorAddDelete(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickCmds = makeQuickLabels(3)
 	m.clampQuick()
@@ -1008,6 +1038,8 @@ func TestQuickEditorAddDelete(t *testing.T) {
 
 func TestQuickEditorWindowScroll(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickCmds = makeQuickLabels(30)
 	m.clampQuick()
@@ -2534,6 +2566,8 @@ func TestSerialQuickEditorToggleMatchesGlobal(t *testing.T) {
 
 func TestSerialMacOptionArrowPagesQuickBar(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.quickCmds = makeQuickLabels(9) // two pages
 	m.quickKey = serialconfig.QuickKeyOption
@@ -2574,6 +2608,8 @@ func TestSerialMacOptionArrowPagesQuickBar(t *testing.T) {
 
 func TestSerialOptionQuickAcceptsAllDigitEncodings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.setLineEnd("none")
 	port := &fakeSerialPort{}
@@ -2620,6 +2656,8 @@ func TestSerialAltDigitFromRawKeyType(t *testing.T) {
 
 func TestSerialPrefixSettingDefaultsOnAndToggles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.appendRx([]byte("OK\r\n"))
 	if len(m.rxLines) == 0 || !strings.HasPrefix(m.rxLines[0], rxMark) {
@@ -2660,6 +2698,8 @@ func TestSerialPrefixSettingDefaultsOnAndToggles(t *testing.T) {
 
 func TestSerialQuickKeySettingAppliesImmediately(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	if m.prefs.QuickKey != serialconfig.QuickKeyAuto {
 		t.Fatalf("default quick key = %q, want auto", m.prefs.QuickKey)
@@ -2688,6 +2728,8 @@ func TestSerialQuickKeySettingAppliesImmediately(t *testing.T) {
 
 func TestSerialSettingsRowsFitMonitorWithNewRows(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := newTestMonitor(80, 24)
 	m.settingsOpen = true
 	view := ansi.Strip(m.settingsView())

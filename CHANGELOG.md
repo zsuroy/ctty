@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **🗂️ One config directory for every protocol** — all config files now share a single directory (`XDG_CONFIG_HOME` wins when set) instead of splitting `config.json`, history and credentials from the protocol stores on Windows. Legacy files migrate once at startup without overwriting newer ones, so backup and restore cover the whole configuration.
+- **🗂️ One config directory for every protocol** — on Windows `config.json`, history and credentials lived in `%APPDATA%\ctty` while every protocol store and quick-command file went to `~/.config\ctty`, so a backup silently missed half the settings. Saved snippets were worse: they were pinned to `~/.config/ctty` on every platform and ignored `XDG_CONFIG_HOME` entirely, so a Unix user who set it had them stranded outside the directory the app read. All of these are now moved into the active directory on startup, where an existing file is never replaced; `XDG_CONFIG_HOME` still selects the directory on Unix, and Windows keeps using `%APPDATA%`.
 - **💾 Sort order is remembered and search is wider** — `s`/`r`/`n` no longer reset on relaunch; search now matches port, `ProxyJump`, `ProxyCommand`, identity file, identity agent and remote command too.
 
 ### Fixed
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **🖥️ The startup probe no longer flashes garbage in VS Code, JetBrains or Git Bash** — the glyph-width probe wrote sample emoji and cursor-position queries on the primary screen before the TUI started, and in VS Code (especially over Remote-SSH) that burst stayed visible as garbage until the alternate screen took over. It now runs inside `CSI ?1049h`/`?1049l`, so JediTerm and mintty are covered by the same window. On Windows the probe also enables virtual-terminal processing on `CONOUT$` first, since Bubble Tea normally does that and these terminals would otherwise paint the escapes literally, and it flushes leftover cursor-position reports so a reply that lands after the 2s timeout cannot reach the TUI as typed input. Classic ConHost is still not probed.
 - **🌐 WebDAV "skip certificate check" keeps `HTTP(S)_PROXY`** — the custom TLS transport discarded proxies; it now clones the platform defaults.
 - **🚪 Port forwarding validates on Ctrl+S** — the shortcut bypassed validation, passing an invalid port to `ssh` and exiting the TUI.
-- **✅ Windows test suite is green** — six tests failed or hung on Unix paths, XDG isolation and file modes, and shell completion deadlocked on an undrained pipe; `go test ./cmd/...` now finishes in about a second instead of timing out after 580s.
+- **✅ Windows test suite is green** — six tests failed or hung on Unix paths, config-directory isolation and file modes, and shell completion deadlocked on an undrained pipe; `go test ./cmd/...` now finishes in about a second instead of timing out after 580s.
 
 ## [1.4.2] - 2026-11-30
 

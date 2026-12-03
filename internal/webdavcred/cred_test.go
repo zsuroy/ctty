@@ -6,6 +6,8 @@ import (
 
 func TestWebDAVCredRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 
 	// Missing entry
 	if _, ok := GetPassword("nextcloud"); ok {

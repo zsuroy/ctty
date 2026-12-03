@@ -245,6 +245,8 @@ func TestTelnetEditFormBorderTracksWidth(t *testing.T) {
 func TestTelnetAddFormCtrlSSavesFromAnyField(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	// Ctrl+S really submits, and submit touches the credential vault. Keep
 	// both the config and the vault inside the temp dir.
@@ -354,6 +356,8 @@ func TestTelnetInfoView(t *testing.T) {
 func TestTelnetAddFormEnterSavesFromConfirmField(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	// The submit path now writes the credential vault; drop the cached
 	// singleton so it resolves to the temp dir above, not the real config.

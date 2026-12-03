@@ -482,6 +482,8 @@ func TestTelnetOnlyEscFromMonitorQuitsProgram(t *testing.T) {
 
 func TestTelnetSettingsOpenEditAndApply(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	// F10 opens the settings page without touching the live session.
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
@@ -534,6 +536,8 @@ func TestTelnetSettingsOpenEditAndApply(t *testing.T) {
 
 func TestTelnetSettingsCancelLeavesSessionUntouched(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
 	m, _ = m.updateSettings(tea.KeyMsg{Type: tea.KeyRight}) // toggle HexView draft
@@ -552,6 +556,8 @@ func TestTelnetSettingsCancelLeavesSessionUntouched(t *testing.T) {
 
 func TestTelnetSettingsBufferCapApplied(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.maxLines = 3
 	m.appendRx([]byte("1\n2\n3\n4\n5\n"))
@@ -562,6 +568,8 @@ func TestTelnetSettingsBufferCapApplied(t *testing.T) {
 
 func TestTelnetMonitorFollowPauseOnScroll(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.appendRx([]byte("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n"))
 	if !m.rxFollow {
@@ -596,6 +604,8 @@ func TestTelnetMonitorFollowPauseOnScroll(t *testing.T) {
 
 func TestTelnetMonitorClearResumesFollow(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.appendRx([]byte("a\nb\nc\n"))
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyPgUp})
@@ -630,6 +640,8 @@ func TestTelnetFitStatusRowTwoPanes(t *testing.T) {
 
 func TestTelnetQuickCmdLabelShownInTxLine(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.conn = &fakeConn{}
 	m.quickCmds = []telnetconfig.TelnetQuickCmd{
@@ -648,6 +660,8 @@ func TestTelnetQuickCmdLabelShownInTxLine(t *testing.T) {
 
 func TestTelnetQuickLabelSwitchHidesBracketPrefix(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.conn = &fakeConn{}
 	m.quickCmds = []telnetconfig.TelnetQuickCmd{{Label: "AT+RST", Value: "AT+RST"}}
@@ -678,6 +692,8 @@ func TestTelnetQuickLabelSwitchHidesBracketPrefix(t *testing.T) {
 
 func TestTelnetQuickLabelSettingAppliesAndPersists(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
 	for i := 0; i < telnetSettingShowQuickLabel; i++ {
@@ -703,6 +719,8 @@ func TestTelnetQuickLabelSettingAppliesAndPersists(t *testing.T) {
 
 func TestTelnetEmptyHintAndHistPreview(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	dev := telnetconfig.TelnetHost{Name: "console", Host: "10.0.0.5"}
 	m := newTelnetMonitor(NewStyles(80), 80, 24, dev)
 	m.conn = &fakeConn{}
@@ -734,6 +752,8 @@ func telnetMakeQuickLabels(n int) []telnetconfig.TelnetQuickCmd {
 
 func TestTelnetQuickPagingNavigation(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	// Pin Alt mode: this test asserts Ctrl+arrow is ignored when the page key
 	// is Alt. On macOS the default resolves to Option, where ctrl+arrow IS the
@@ -806,6 +826,8 @@ func TestTelnetQuickPagingNavigation(t *testing.T) {
 
 func TestTelnetQuickPageKeySwitch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	// Pin Alt mode: the baseline here is "Ctrl ignored, Alt pages". On macOS
 	// the default resolves to Option, where ctrl+arrow is a real Option+arrow
@@ -869,6 +891,8 @@ func TestTelnetQuickPageKeySwitch(t *testing.T) {
 
 func TestTelnetAltQuickFiresCurrentPage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	port := &fakeConn{}
 	m.conn = port
@@ -898,6 +922,8 @@ func TestTelnetAltQuickFiresCurrentPage(t *testing.T) {
 
 func TestTelnetQuickBarPageLocalNumbersAndBlankSlots(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickCmds = telnetMakeQuickLabels(20) // 3 pages: 8 + 8 + 4
 	m.clampQuick()
@@ -940,6 +966,8 @@ func TestTelnetQuickBarPageLocalNumbersAndBlankSlots(t *testing.T) {
 
 func TestTelnetQuickEditorAddDelete(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickCmds = telnetMakeQuickLabels(3)
 	m.clampQuick()
@@ -986,6 +1014,8 @@ func TestTelnetQuickEditorAddDelete(t *testing.T) {
 
 func TestTelnetQuickEditorWindowScroll(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickCmds = telnetMakeQuickLabels(30)
 	m.clampQuick()
@@ -1873,6 +1903,8 @@ func TestTelnetQuickEditorToggleMatchesGlobal(t *testing.T) {
 
 func TestQuickKeyMacOptionGlyphs(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	port := &fakeConn{}
 	m.conn = port
@@ -1908,6 +1940,8 @@ func TestQuickKeyMacOptionGlyphs(t *testing.T) {
 
 func TestQuickKeySettingSwitch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 
 	if m.prefs.QuickKey != telnetconfig.QuickKeyAuto {
@@ -1945,6 +1979,8 @@ func TestQuickKeySettingSwitch(t *testing.T) {
 
 func TestQuickKeyHelpFollowsSetting(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 
 	m.quickKey = telnetconfig.QuickKeyAlt
@@ -2012,6 +2048,8 @@ func TestTelnetMonitorQuickSlotSendsTextWithCRLF(t *testing.T) {
 
 func TestTelnetDisplayPrefsDefaultASCIIAndNoPrefix(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	if m.hexView || m.showPrefix || !m.ansiColor {
 		t.Fatalf("defaults = hex:%v prefix:%v ansi:%v, want ASCII / no prefix / ANSI on", m.hexView, m.showPrefix, m.ansiColor)
@@ -2031,6 +2069,8 @@ func TestTelnetDisplayPrefsDefaultASCIIAndNoPrefix(t *testing.T) {
 
 func TestTelnetDisplayPrefsSwitchAndPersist(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m, _ = m.updateKeys(tea.KeyMsg{Type: tea.KeyF10})
 	// Row 0: display mode ASCII -> HEX.
@@ -2082,6 +2122,8 @@ func TestTelnetAnsiFilterStreaming(t *testing.T) {
 
 func TestTelnetMonitorRendersAnsiColorsInASCII(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.appendRx([]byte("\x1b[0K\x1b[31mRED\x1b[0m normal\r\n"))
 	if len(m.rxLines) != 1 {
@@ -2104,6 +2146,8 @@ func TestTelnetMonitorRendersAnsiColorsInASCII(t *testing.T) {
 
 func TestTelnetMonitorHEXKeepsAnsiBytes(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.hexView = true
 	m.appendRx([]byte("\x1b[31mOK\r\n"))
@@ -2115,6 +2159,8 @@ func TestTelnetMonitorHEXKeepsAnsiBytes(t *testing.T) {
 
 func TestTelnetSearchSpansColourBoundary(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.appendRx([]byte("\x1b[31mAB\x1b[0mCD\r\n"))
 	m.searchQuery = "ABCD"
@@ -2130,6 +2176,8 @@ func TestTelnetSearchSpansColourBoundary(t *testing.T) {
 
 func TestTelnetAnsiColorSettingToggleOff(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.appendRx([]byte("\x1b[31mRED\x1b[0m now\r\n"))
 	if !strings.Contains(m.rxLines[0], "\x1b[31m") {
@@ -2168,6 +2216,8 @@ func TestTelnetAnsiColorSettingToggleOff(t *testing.T) {
 
 func TestTelnetSettingsRowsFitMonitor(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.settingsOpen = true
 	view := ansi.Strip(m.settingsView())
@@ -2189,6 +2239,8 @@ func TestTelnetSettingsRowsFitMonitor(t *testing.T) {
 
 func TestTelnetMacOptionArrowPagesQuickBar(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickCmds = make([]telnetconfig.TelnetQuickCmd, 9) // two pages
 	m.pageKey = "alt"
@@ -2230,6 +2282,8 @@ func TestTelnetMacOptionArrowPagesQuickBar(t *testing.T) {
 
 func TestTelnetMacOptionArrowAlsoMapsScrollKeys(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickKey = telnetconfig.QuickKeyOption
 	m.pageKey = "alt"
@@ -2262,6 +2316,8 @@ func TestTelnetPageKeyLabelFollowsQuickModifier(t *testing.T) {
 // ASCII alt+digit. All three encodings must fire the same quick slot.
 func TestTelnetOptionQuickAcceptsAltGlyphEncoding(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", t.TempDir())
 	m := telnetNewTestMonitor(80, 24)
 	m.quickKey = telnetconfig.QuickKeyOption
 	port := &fakeConn{}

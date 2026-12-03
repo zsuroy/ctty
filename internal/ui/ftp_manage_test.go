@@ -257,6 +257,8 @@ func TestFTPSitesInfoOverlay(t *testing.T) {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -294,6 +296,8 @@ func TestFTPSitesInfoEditFromInfo(t *testing.T) {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -503,6 +507,8 @@ func TestFTPSiteFormTagsRoundtrip(t *testing.T) {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	m := NewFTPSitesForm(NewStyles(100), 100, 30)
@@ -540,6 +546,8 @@ func taggedSitesForm(t *testing.T, w int) *ftpSitesModel {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	m := NewFTPSitesForm(NewStyles(w), w, 30)
 	m.sites = []ftpconfig.FTPSite{
@@ -583,6 +591,8 @@ func TestFTPSitesNarrowWideSwitchNoPanic(t *testing.T) {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	m := NewFTPSitesForm(NewStyles(100), 100, 30)

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // legacyConfigFileNames lists the per-protocol files that historically lived
@@ -26,29 +27,37 @@ var legacyConfigFileNames = []string{
 	"webdav.json",
 }
 
-// MigrateLegacyConfigDir moves known config files from the legacy
-// ~/.config/ctty directory into the active config directory. It is a no-op
-// when XDG_CONFIG_HOME is explicitly set (an intentional override), when
-// both paths are the same, or when the destination already exists (never
-// overwrite newer config). Migration failures are returned so callers can
-// surface them without aborting startup.
+// MigrateLegacyConfigDir moves known config files from every directory a
+// previous release could have used into the active config directory. It is a
+// no-op for a candidate that resolves to the active directory, and for a
+// destination file that already exists (never overwrite newer config). This
+// collapses the old split — protocol stores under $XDG_CONFIG_HOME/ctty or
+// ~/.config/ctty, snippets always under ~/.config/ctty, and on Windows the
+// main config in %APPDATA%\ctty — into one directory. Migration failures are
+// returned so callers can surface them without aborting startup.
 func MigrateLegacyConfigDir() []error {
-	// An explicit XDG_CONFIG_HOME means the user chose this directory; do
-	// not pull files in from the default legacy location behind their back.
-	// This also keeps tests isolated when they set XDG_CONFIG_HOME.
-	if os.Getenv("XDG_CONFIG_HOME") != "" {
-		return nil
+	homeDir, err := getHomeDir()
+	if err != nil {
+		return []error{fmt.Errorf("resolve home dir: %w", err)}
 	}
+	return migrateConfigDirs(
+		runtime.GOOS,
+		homeDir,
+		os.Getenv("APPDATA"),
+		os.Getenv("XDG_CONFIG_HOME"),
+	)
+}
 
-	newDir, err := GetcttyConfigDir()
-	if err != nil {
-		return []error{fmt.Errorf("resolve config dir: %w", err)}
+// migrateConfigDirs drives the migration from explicit inputs so the Windows
+// layout can be exercised on the Linux CI, where a runtime.GOOS-keyed test
+// would skip every run.
+func migrateConfigDirs(goos, homeDir, appData, xdgConfigDir string) []error {
+	newDir := activeConfigDir(goos, homeDir, appData, xdgConfigDir)
+	var errs []error
+	for _, oldDir := range legacyConfigDirs(homeDir, xdgConfigDir) {
+		errs = append(errs, migrateDirs(oldDir, newDir)...)
 	}
-	oldDir, err := LegacyConfigDir()
-	if err != nil {
-		return []error{fmt.Errorf("resolve legacy config dir: %w", err)}
-	}
-	return migrateDirs(oldDir, newDir)
+	return errs
 }
 
 // migrateDirs performs the actual migration between two explicit directories.

@@ -37,8 +37,9 @@ var ftpCmd = &cobra.Command{
 	Long: `Open the FTP site manager TUI, query saved sites, or browse/transfer via FTP.
 
 FTP traffic (including passwords) is cleartext unless FTPS is used (follow-up).
-Site inventory: ~/.config/ctty/ftp.json
-Passwords (encrypted vault): ~/.config/ctty/credentials.json under ftp: names.
+Site inventory: ftp.json in ctty's config directory (~/.config/ctty on Unix,
+%APPDATA%\ctty on Windows).
+Passwords (encrypted vault): credentials.json under ftp: names.
 
 Forms:
   ctty ftp                          List and manage saved FTP sites (TUI)
