@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zsuroy/ctty/internal/config"
 )
 
 // debugDumpSections splits a debug-view dump into its "===== NAME ====="
@@ -75,6 +77,52 @@ Host web-1
 	}
 	if !strings.Contains(buf.String(), "===== LIST =====") {
 		t.Fatalf("empty drawer should dump the ssh list:\n%s", buf.String())
+	}
+}
+
+func TestDebugViewIgnoresAmbientConfig(t *testing.T) {
+	// A config.json left in the real config dir used to reach NewModel, which
+	// adopted its language. That made the dump machine-dependent: a zh_CN
+	// config rendered "标签快速过滤" where the tests expect "Tag Filter".
+	ambient := t.TempDir()
+	cfgDir := filepath.Join(ambient, "ctty")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	appConfig := `{"theme":"dracula","language":"zh_CN"}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(appConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", ambient)
+	t.Setenv("APPDATA", ambient)
+
+	if got, err := config.GetcttyConfigDir(); err != nil || got != cfgDir {
+		t.Fatalf("ambient config dir not in effect: got %q, err %v", got, err)
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	cfg := "# Tags: web\nHost web-1\n    HostName 10.0.1.1\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := new(bytes.Buffer)
+	if err := runDebugView(buf, cfgPath, 100, 30, "ssh"); err != nil {
+		t.Fatalf("runDebugView: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "Tag Filter") {
+		t.Fatalf("dump did not use the isolated default language:\n%s", out)
+	}
+	if strings.Contains(out, "标签快速过滤") {
+		t.Fatalf("dump picked up the ambient zh_CN config:\n%s", out)
+	}
+
+	// The override must not outlive the dump, or later work in this process
+	// (and the CLI) would silently keep writing to a temp dir.
+	if got, err := config.GetcttyConfigDir(); err != nil || got != cfgDir {
+		t.Fatalf("config dir not restored: got %q, err %v", got, err)
 	}
 }
 
