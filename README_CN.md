@@ -119,6 +119,21 @@ curl -sSL https://raw.githubusercontent.com/zsuroy/ctty/master/install/unix.sh |
 irm https://raw.githubusercontent.com/zsuroy/ctty/master/install/windows.ps1 | iex
 ```
 
+**Windows（winget）：**
+```powershell
+winget install zsuroy.ctty
+```
+
+两种 Windows 方式请二选一。
+
+**Arch Linux（AUR）：**
+```bash
+yay -S ctty-bin   # 预编译二进制，直接取自本项目的 release
+yay -S ctty       # 从源码编译
+```
+
+二选一，两者冲突。由社区成员维护。
+
 **其他方式：**
 
 *Linux/macOS:*
@@ -1470,6 +1485,8 @@ ctty/
 - [@yimeng](https://github.com/yimeng) 贡献 SSH Include 指令支持
 - [@ldreux](https://github.com/ldreux) 贡献多词搜索功能
 - [@qingfengzxr](https://github.com/qingfengzxr) 贡献自定义快捷键支持
+- [@SpecterShell](https://github.com/SpecterShell) 创建 winget 包，并通过 [Dumplings](https://github.com/SpecterShell/Dumplings) 自动跟进版本
+- [@Dominiquini](https://github.com/Dominiquini) 与 [@imjiaoyuan](https://github.com/imjiaoyuan) 维护 AUR 包
 - [Linux.do](https://linux.do) · [V2ex](https://v2ex.com) 开源社区支持
 - Go 社区构建了这些出色的工具
 

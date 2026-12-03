@@ -121,6 +121,21 @@ The installer auto-detects Termux (via `$PREFIX`/`$TERMUX_VERSION`) and installs
 irm https://raw.githubusercontent.com/zsuroy/ctty/master/install/windows.ps1 | iex
 ```
 
+**Windows (winget):**
+```powershell
+winget install zsuroy.ctty
+```
+
+Pick one of the two Windows methods. Community-maintained.
+
+**Arch Linux (AUR):**
+```bash
+yay -S ctty-bin   # prebuilt binary, from the same release archives
+yay -S ctty       # build from source
+```
+
+Pick one — they conflict. Community-maintained.
+
 **Alternative methods:**
 
 *Linux/macOS:*
@@ -1469,6 +1484,8 @@ This project is a fork of [sshm](https://github.com/Gu1llaum-3/sshm) by [@Gu1lla
 - [@yimeng](https://github.com/yimeng) for contributing SSH Include directive support
 - [@ldreux](https://github.com/ldreux) for contributing multi-word search functionality
 - [@qingfengzxr](https://github.com/qingfengzxr) for contributing custom key bindings support
+- [@SpecterShell](https://github.com/SpecterShell) for creating the winget package and automating its updates via [Dumplings](https://github.com/SpecterShell/Dumplings)
+- [@Dominiquini](https://github.com/Dominiquini) and [@imjiaoyuan](https://github.com/imjiaoyuan) for maintaining the AUR packages
 - [Linux.do](https://linux.do) · [V2ex](https://v2ex.com)for opensource support
 - The Go community for building such fantastic tools
 
