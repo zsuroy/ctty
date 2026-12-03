@@ -121,6 +121,21 @@ The installer auto-detects Termux (via `$PREFIX`/`$TERMUX_VERSION`) and installs
 irm https://raw.githubusercontent.com/zsuroy/ctty/master/install/windows.ps1 | iex
 ```
 
+**Windows (winget):**
+```powershell
+winget install zsuroy.ctty
+```
+
+Pick one of the two Windows methods. Community-maintained.
+
+**Arch Linux (AUR):**
+```bash
+yay -S ctty-bin   # prebuilt binary, from the same release archives
+yay -S ctty       # build from source
+```
+
+Pick one — they conflict. Community-maintained.
+
 **Alternative methods:**
 
 *Linux/macOS:*
@@ -386,6 +401,13 @@ ctty sftp rename prod-server /tmp/old.txt /tmp/new.txt
 ctty put prod-server ./app.tar.gz /srv/app.tar.gz
 ctty get prod-server /var/log/app.log ./app.log
 ```
+
+**Connect timeout and cancel:** while "Connecting SFTP…" is showing, `Esc`, `q` or `Ctrl+C` aborts the dial and SSH handshake at once (including ProxyJump hops and a ProxyCommand child) and returns to the host list; `put`/`get`/`sftp …` abort on `Ctrl+C` (exit status 130). The timeout for the TCP connect and, separately, for the SSH handshake of each hop is the host's `ConnectTimeout` from your SSH config (seconds, or `30s`/`1m`), defaulting to 15s when unset, `0` or invalid. `--connect-timeout` on `ctty sftp`, `put`, `get` and `scp` overrides it for that run:
+```bash
+ctty sftp prod-server --connect-timeout 5s
+ctty get prod-server /var/log/app.log ./app.log --connect-timeout 60
+```
+The handshake includes authentication, so keep the value above what a slow login needs.
 
 
 ### FTP File Transfer
@@ -1241,7 +1263,7 @@ You can add any valid SSH option using the "SSH Options" field in the interactiv
 - `StrictHostKeyChecking` - Host key verification (`yes`/`no`/`ask`)
 - `UserKnownHostsFile` - Path to known hosts file
 - `BatchMode` - Disable interactive prompts (`yes`/`no`)
-- `ConnectTimeout` - Connection timeout in seconds
+- `ConnectTimeout` - Connection timeout in seconds (also used by SFTP for the connect and SSH handshake; default 15s)
 - `ControlMaster` - Connection multiplexing (`yes`/`no`/`auto`)
 - `ControlPath` - Path for control socket
 - `ControlPersist` - Keep connection alive duration
@@ -1469,6 +1491,8 @@ This project is a fork of [sshm](https://github.com/Gu1llaum-3/sshm) by [@Gu1lla
 - [@yimeng](https://github.com/yimeng) for contributing SSH Include directive support
 - [@ldreux](https://github.com/ldreux) for contributing multi-word search functionality
 - [@qingfengzxr](https://github.com/qingfengzxr) for contributing custom key bindings support
+- [@SpecterShell](https://github.com/SpecterShell) for creating the winget package and automating its updates via [Dumplings](https://github.com/SpecterShell/Dumplings)
+- [@Dominiquini](https://github.com/Dominiquini) and [@imjiaoyuan](https://github.com/imjiaoyuan) for maintaining the AUR packages
 - [Linux.do](https://linux.do) · [V2ex](https://v2ex.com)for opensource support
 - The Go community for building such fantastic tools
 

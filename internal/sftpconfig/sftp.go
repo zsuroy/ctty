@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
@@ -76,6 +77,9 @@ type effectiveHost struct {
 	// userKnownHostsFiles are the effective UserKnownHostsFile paths. Empty
 	// means the default (~/.ssh/known_hosts).
 	userKnownHostsFiles []string
+	// connectTimeout is the effective ConnectTimeout (ssh -G, or ctty's
+	// parser when ssh is unavailable). Zero means unset: use the default.
+	connectTimeout time.Duration
 }
 
 // runSSHG shells out to ssh -G so SFTP honors the same effective config as
@@ -93,8 +97,14 @@ var runSSHG = func(hostName, configFile string) ([]byte, error) {
 // dialAgent is a seam for tests; it dials the platform SSH agent endpoint.
 var dialAgent = dialSSHAgent
 
-// sshDial is a seam for tests; production dials the SSH server.
-var sshDial = ssh.Dial
+// defaultConnectTimeout bounds the TCP connect and, separately, the SSH
+// handshake when neither ConnectTimeout nor an override is set.
+const defaultConnectTimeout = 15 * time.Second
+
+// sshDial is a seam for tests; production dials the SSH server and applies
+// cfg.Timeout to both the TCP connect and the SSH handshake. ssh.Dial only
+// bounds the TCP connect.
+var sshDial = dialSSH
 
 // The remaining seams let tests exercise ProxyJump chaining without opening
 // real sockets or performing a real SSH handshake.
@@ -102,6 +112,231 @@ var newSSHClientConn = ssh.NewClientConn
 var newSSHClient = ssh.NewClient
 var dialViaClient = func(c *ssh.Client, addr string) (net.Conn, error) {
 	return c.Dial("tcp", addr)
+}
+
+type connectTimeoutKey struct{}
+
+// WithConnectTimeout returns a context that makes Connect* use d for the TCP
+// connect and SSH handshake of every hop, taking precedence over the SSH
+// config's ConnectTimeout. d <= 0 leaves ctx unchanged.
+func WithConnectTimeout(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, connectTimeoutKey{}, d)
+}
+
+// applyConnectTimeoutOverride applies a WithConnectTimeout override to eff.
+func applyConnectTimeoutOverride(ctx context.Context, eff effectiveHost) effectiveHost {
+	if d, ok := ctx.Value(connectTimeoutKey{}).(time.Duration); ok && d > 0 {
+		eff.connectTimeout = d
+	}
+	return eff
+}
+
+// timeoutOrDefault returns the effective ConnectTimeout, or the 15s default
+// when it is unset, zero or negative.
+func (e effectiveHost) timeoutOrDefault() time.Duration {
+	if e.connectTimeout > 0 {
+		return e.connectTimeout
+	}
+	return defaultConnectTimeout
+}
+
+// ParseConnectTimeout parses an OpenSSH ConnectTimeout value: whole seconds
+// ("10") or a time string with s/m/h/d/w units ("90s", "1m30s"). ssh -G
+// prints "none" when unset. Anything unset, zero or invalid yields 0, which
+// callers treat as "use the default".
+func ParseConnectTimeout(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "none") {
+		return 0
+	}
+	var total time.Duration
+	for v != "" {
+		i := 0
+		for i < len(v) && v[i] >= '0' && v[i] <= '9' {
+			i++
+		}
+		if i == 0 || i > 9 {
+			return 0
+		}
+		n, err := strconv.Atoi(v[:i])
+		if err != nil {
+			return 0
+		}
+		v = v[i:]
+		unit := time.Second
+		if v != "" {
+			switch v[0] {
+			case 's', 'S':
+			case 'm', 'M':
+				unit = time.Minute
+			case 'h', 'H':
+				unit = time.Hour
+			case 'd', 'D':
+				unit = 24 * time.Hour
+			case 'w', 'W':
+				unit = 7 * 24 * time.Hour
+			default:
+				return 0
+			}
+			v = v[1:]
+		}
+		total += time.Duration(n) * unit
+	}
+	if total <= 0 {
+		return 0
+	}
+	return total
+}
+
+func handshakeTimeout(cfg *ssh.ClientConfig) time.Duration {
+	if cfg != nil && cfg.Timeout > 0 {
+		return cfg.Timeout
+	}
+	return defaultConnectTimeout
+}
+
+// connectAbortErr maps a finished context to the error callers should see:
+// a user cancel is "canceled" (errors.Is(err, context.Canceled)), never a
+// timeout, so the UI does not treat it as a failed attempt worth retrying.
+func connectAbortErr(ctx context.Context, what string) error {
+	err := ctx.Err()
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s timed out: %w", what, err)
+	}
+	return fmt.Errorf("%s canceled: %w", what, err)
+}
+
+// dialSSH is like ssh.Dial, but ctx cancels the connect and handshake, and
+// cfg.Timeout also bounds the SSH handshake. ssh.Dial only passes Timeout to
+// net.DialTimeout; NewClientConn ignores it, so a peer that accepts TCP and
+// stays silent would hang the TUI forever.
+func dialSSH(ctx context.Context, network, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	timeout := handshakeTimeout(cfg)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, connectAbortErr(ctx, "connection to "+addr)
+		}
+		return nil, err
+	}
+	cc, chans, reqs, err := clientConnWithTimeout(ctx, conn, addr, cfg, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return newSSHClient(cc, chans, reqs), nil
+}
+
+// connKiller is implemented by transports (a ProxyCommand child) that can be
+// torn down faster than a graceful Close.
+type connKiller interface{ Kill() }
+
+// clientConnWithTimeout runs NewClientConn with a handshake deadline and
+// cancellation. SetDeadline is applied when the conn supports it; a watchdog
+// and a context.AfterFunc still close the conn, because a ProxyJump tunnel
+// (client.Dial) or a ProxyCommand pipe may ignore deadlines.
+func clientConnWithTimeout(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig, timeout time.Duration) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	if timeout <= 0 {
+		timeout = defaultConnectTimeout
+	}
+	if ctx.Err() != nil {
+		if k, ok := conn.(connKiller); ok {
+			k.Kill()
+		}
+		_ = conn.Close()
+		return nil, nil, nil, connectAbortErr(ctx, "ssh connection to "+addr)
+	}
+	const (
+		abortTimeout  = 1
+		abortCanceled = 2
+	)
+	var reason atomic.Int32
+	abort := func(r int32) {
+		reason.CompareAndSwap(0, r)
+		if k, ok := conn.(connKiller); ok {
+			k.Kill()
+		}
+		_ = conn.Close()
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	watchdog := time.AfterFunc(timeout, func() { abort(abortTimeout) })
+	stopCtx := context.AfterFunc(ctx, func() { abort(abortCanceled) })
+
+	cc, chans, reqs, err := newSSHClientConn(conn, addr, cfg)
+	watchdog.Stop()
+	stopCtx()
+
+	if r := reason.Load(); r != 0 && err == nil {
+		// The watchdog or cancel landed just as the handshake finished.
+		_ = cc.Close()
+		_ = conn.Close()
+		err = errors.New("connection closed during handshake")
+	}
+	if err != nil {
+		_ = conn.Close()
+		switch {
+		case reason.Load() == abortCanceled || (ctx.Err() != nil && reason.Load() == 0):
+			return nil, nil, nil, connectAbortErr(ctx, "ssh connection to "+addr)
+		case reason.Load() == abortTimeout || isHandshakeTimeout(err):
+			return nil, nil, nil, fmt.Errorf("ssh handshake with %s timed out after %s: %w", addr, timeout, err)
+		}
+		return nil, nil, nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return cc, chans, reqs, nil
+}
+
+// dialThroughClient opens a tunnel to addr through an existing jump client.
+// ssh.Client.Dial has no context or timeout, so a bastion that never answers
+// the channel open would hang. The open runs in a goroutine; on cancel or
+// timeout the caller closes the jump client, which unblocks it, and a late
+// result is closed so nothing leaks.
+func dialThroughClient(ctx context.Context, c *ssh.Client, addr string, timeout time.Duration) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = defaultConnectTimeout
+	}
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan result, 1)
+	dial := dialViaClient // read here, not in the goroutine: the seam may be swapped by tests
+	go func() {
+		conn, err := dial(c, addr)
+		ch <- result{conn, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	abandon := func() {
+		go func() {
+			if r := <-ch; r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}()
+	}
+	select {
+	case r := <-ch:
+		return r.conn, r.err
+	case <-ctx.Done():
+		abandon()
+		return nil, connectAbortErr(ctx, "tunnel to "+addr)
+	case <-timer.C:
+		abandon()
+		return nil, fmt.Errorf("ssh tunnel to %s timed out after %s", addr, timeout)
+	}
+}
+
+func isHandshakeTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // applyOptionsHostKeySettings extracts StrictHostKeyChecking and
@@ -118,6 +353,10 @@ func applyOptionsHostKeySettings(eff *effectiveHost, options string) {
 		}
 		val = strings.TrimSpace(val)
 		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "connecttimeout":
+			if d := ParseConnectTimeout(val); d > 0 {
+				eff.connectTimeout = d
+			}
 		case "stricthostkeychecking":
 			if val != "" {
 				eff.strictHostKeyChecking = val
@@ -137,6 +376,11 @@ func applyOptionsHostKeySettings(eff *effectiveHost, options string) {
 // known_hosts path even when the config is silent, so these values are
 // authoritative whenever ssh -G ran successfully.
 func applyHostKeySettings(eff *effectiveHost, g sshgResult) {
+	// ssh -G prints "connecttimeout none" when unset, so it is authoritative
+	// and clears a stale value from ctty's own parser.
+	if g.connectTimeoutSet {
+		eff.connectTimeout = g.connectTimeout
+	}
 	if g.strictHostKeyChecking != "" {
 		eff.strictHostKeyChecking = g.strictHostKeyChecking
 	}
@@ -170,7 +414,7 @@ func resolveEffectiveHost(hostName, configFile string) effectiveHost {
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 || g.connectTimeoutSet {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -223,7 +467,7 @@ func resolveFrom(parsed *config.SSHHost, hostName, configFile string) effectiveH
 		}
 	}
 	if out, err := runSSHG(hostName, configFile); err == nil {
-		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 {
+		if g := parseSSHGOutput(string(out)); g.hostname != "" || g.user != "" || len(g.identityFiles) > 0 || g.identityAgent != "" || g.port != "" || g.identityAgentSet || g.proxyJump != "" || g.proxyCommandSet || g.strictHostKeyChecking != "" || len(g.userKnownHostsFiles) > 0 || g.connectTimeoutSet {
 			if g.hostname != "" {
 				h.hostname = g.hostname
 			}
@@ -265,6 +509,8 @@ type sshgResult struct {
 	proxyCommandSet       bool
 	strictHostKeyChecking string
 	userKnownHostsFiles   []string
+	connectTimeout        time.Duration
+	connectTimeoutSet     bool
 }
 
 // normalizeProxyJump treats OpenSSH's "none" (and ctty's own placeholder) as
@@ -312,6 +558,9 @@ func parseSSHGOutput(out string) sshgResult {
 		case "proxycommand":
 			r.proxyCommand = strings.TrimSpace(val)
 			r.proxyCommandSet = true
+		case "connecttimeout":
+			r.connectTimeout = ParseConnectTimeout(val)
+			r.connectTimeoutSet = true
 		case "stricthostkeychecking":
 			r.strictHostKeyChecking = strings.TrimSpace(val)
 		case "userknownhostsfile":
@@ -475,7 +724,7 @@ func jumpAuthConfig(hop jumpHost, password, passphrase string) (*ssh.ClientConfi
 
 // dialViaJumpHosts dials each hop in turn and returns a client connected to
 // the final target plus the jump clients that must outlive that connection.
-func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.ClientConfig, password, passphrase string) (*ssh.Client, []*ssh.Client, error) {
+func dialViaJumpHosts(ctx context.Context, jumps []jumpHost, targetAddr string, targetCfg *ssh.ClientConfig, password, passphrase string) (*ssh.Client, []*ssh.Client, error) {
 	var jumpClients []*ssh.Client
 	closeJumps := func() {
 		for _, c := range jumpClients {
@@ -484,6 +733,7 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 	}
 
 	for _, hop := range jumps {
+		hop.eff = applyConnectTimeoutOverride(ctx, hop.eff)
 		cfg, releaseAgent, err := jumpAuthConfig(hop, password, passphrase)
 		if err != nil {
 			closeJumps()
@@ -493,15 +743,15 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 		addr := net.JoinHostPort(hop.eff.hostname, hop.eff.port)
 		var client *ssh.Client
 		if len(jumpClients) == 0 {
-			client, err = sshDial("tcp", addr, cfg)
+			client, err = sshDial(ctx, "tcp", addr, cfg)
 		} else {
 			var conn net.Conn
-			conn, err = dialViaClient(jumpClients[len(jumpClients)-1], addr)
+			conn, err = dialThroughClient(ctx, jumpClients[len(jumpClients)-1], addr, handshakeTimeout(cfg))
 			if err == nil {
 				var cc ssh.Conn
 				var chans <-chan ssh.NewChannel
 				var reqs <-chan *ssh.Request
-				cc, chans, reqs, err = newSSHClientConn(conn, addr, cfg)
+				cc, chans, reqs, err = clientConnWithTimeout(ctx, conn, addr, cfg, handshakeTimeout(cfg))
 				if err == nil {
 					client = newSSHClient(cc, chans, reqs)
 				} else {
@@ -520,19 +770,19 @@ func dialViaJumpHosts(jumps []jumpHost, targetAddr string, targetCfg *ssh.Client
 	}
 
 	if len(jumpClients) == 0 {
-		client, err := sshDial("tcp", targetAddr, targetCfg)
+		client, err := sshDial(ctx, "tcp", targetAddr, targetCfg)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to connect to %s: %w", targetAddr, err)
 		}
 		return client, nil, nil
 	}
 
-	conn, err := dialViaClient(jumpClients[len(jumpClients)-1], targetAddr)
+	conn, err := dialThroughClient(ctx, jumpClients[len(jumpClients)-1], targetAddr, handshakeTimeout(targetCfg))
 	if err != nil {
 		closeJumps()
 		return nil, nil, fmt.Errorf("failed to connect to %s through ProxyJump: %w", targetAddr, err)
 	}
-	cc, chans, reqs, err := newSSHClientConn(conn, targetAddr, targetCfg)
+	cc, chans, reqs, err := clientConnWithTimeout(ctx, conn, targetAddr, targetCfg, handshakeTimeout(targetCfg))
 	if err != nil {
 		_ = conn.Close()
 		closeJumps()
@@ -588,6 +838,14 @@ func (c *proxyCommandConn) RemoteAddr() net.Addr        { return proxyAddr{} }
 func (c *proxyCommandConn) SetDeadline(time.Time) error      { return nil }
 func (c *proxyCommandConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *proxyCommandConn) SetWriteDeadline(time.Time) error { return nil }
+
+// Kill terminates the child immediately so a cancelled or timed-out
+// handshake does not wait for the graceful 2s shutdown in Close.
+func (c *proxyCommandConn) Kill() {
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+	}
+}
 
 func (c *proxyCommandConn) Close() error {
 	var err error
@@ -679,7 +937,10 @@ var startProxyCommand = func(command string, eff effectiveHost, hostName string)
 // dialViaProxyCommand establishes the SSH client over an external
 // ProxyCommand. The child process is returned so the caller can keep it
 // alive for the whole SFTP session.
-func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConfig) (*ssh.Client, *proxyCommandConn, error) {
+func dialViaProxyCommand(ctx context.Context, eff effectiveHost, hostName string, cfg *ssh.ClientConfig) (*ssh.Client, *proxyCommandConn, error) {
+	if ctx.Err() != nil {
+		return nil, nil, connectAbortErr(ctx, "ProxyCommand for "+hostName)
+	}
 	pc, err := startProxyCommand(eff.proxyCommand, eff, hostName)
 	if err != nil {
 		return nil, nil, &ProxySetupError{Host: "ProxyCommand", Err: fmt.Errorf("failed to start ProxyCommand for %s: %w", hostName, err)}
@@ -687,15 +948,9 @@ func dialViaProxyCommand(eff effectiveHost, hostName string, cfg *ssh.ClientConf
 
 	addr := net.JoinHostPort(eff.hostname, eff.port)
 	// NewClientConn has no Timeout of its own; a stalled proxy must not hang
-	// the TUI forever, so close the transport if the handshake runs long.
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	watchdog := time.AfterFunc(timeout, func() { _ = pc.Close() })
-
-	cc, chans, reqs, err := newSSHClientConn(pc, addr, cfg)
-	watchdog.Stop()
+	// the TUI forever. clientConnWithTimeout sets a deadline when the
+	// transport supports it and always runs a watchdog Close.
+	cc, chans, reqs, err := clientConnWithTimeout(ctx, pc, addr, cfg, handshakeTimeout(cfg))
 	if err != nil {
 		detail := pc.stderr.String()
 		_ = pc.Close()
@@ -735,6 +990,11 @@ func jumpConnectError(name, addr string, err error) error {
 	if strings.Contains(detail, "unable to authenticate") || strings.Contains(detail, "no supported methods") {
 		detail = "authentication failed (check the jump host's saved credentials or identity file)"
 	}
+	// Keep the chain for cancel and timeout so errors.Is(err, context.Canceled)
+	// still works and the UI never mistakes a cancel for a failed login.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &ProxySetupError{Host: name, Err: fmt.Errorf("ProxyJump host %s (%s): %w", name, addr, err)}
+	}
 	return &ProxySetupError{Host: name, Err: fmt.Errorf("ProxyJump host %s (%s): %s", name, addr, detail)}
 }
 
@@ -757,27 +1017,38 @@ func IsPassphraseRequired(err error) bool {
 // Connect establishes an SSH connection to the given host and returns an SFTPClient.
 // It resolves effective SSH settings (ssh -G when available) so IdentityFile
 // entries from Host * / merged config work the same as interactive ssh.
-func Connect(hostName string, configFile string) (*SFTPClient, error) {
-	return ConnectWithAuth(hostName, configFile, "", "")
+func Connect(ctx context.Context, hostName string, configFile string) (*SFTPClient, error) {
+	return ConnectWithAuth(ctx, hostName, configFile, "", "")
 }
 
 // ConnectWithPassword connects to the host using publickey + password auth.
 // password can be empty to try publickey only, or a password to try
 // keyboard-interactive + password auth as fallback.
-func ConnectWithPassword(hostName string, configFile string, password string) (*SFTPClient, error) {
-	return ConnectWithAuth(hostName, configFile, password, "")
+func ConnectWithPassword(ctx context.Context, hostName string, configFile string, password string) (*SFTPClient, error) {
+	return ConnectWithAuth(ctx, hostName, configFile, password, "")
 }
 
 // ConnectWithAuth is like ConnectWithPassword but also accepts a passphrase
 // for encrypted identity files. passphrase may be empty when the key is
 // unencrypted or will be provided by an SSH agent.
-func ConnectWithAuth(hostName, configFile, password, passphrase string) (*SFTPClient, error) {
+//
+// ctx cancels the TCP connect, the SSH handshake (including ProxyJump hops and
+// a ProxyCommand child); the returned error then satisfies
+// errors.Is(err, context.Canceled). The connect timeout comes from the host's
+// ConnectTimeout (default 15s) unless ctx carries WithConnectTimeout.
+func ConnectWithAuth(ctx context.Context, hostName, configFile, password, passphrase string) (*SFTPClient, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, connectAbortErr(ctx, "connection to "+hostName)
+	}
 	parsed, parsedErr := lookupParsedHost(hostName, configFile)
 	_, sshgErr := runSSHG(hostName, configFile)
 	if parsedErr != nil && sshgErr != nil {
 		return nil, fmt.Errorf("host '%s' not found in SSH config", hostName)
 	}
-	eff := resolveFrom(parsed, hostName, configFile)
+	eff := applyConnectTimeoutOverride(ctx, resolveFrom(parsed, hostName, configFile))
 
 	authMethods, releaseAgent, err := getAuthMethods(eff, passphrase)
 	if err != nil {
@@ -834,11 +1105,11 @@ func ConnectWithAuth(hostName, configFile, password, passphrase string) (*SFTPCl
 	}
 	switch {
 	case len(jumps) > 0:
-		sshClient, jumpClients, err = dialViaJumpHosts(jumps, addr, sshConfig, password, passphrase)
+		sshClient, jumpClients, err = dialViaJumpHosts(ctx, jumps, addr, sshConfig, password, passphrase)
 	case normalizeProxyCommand(eff.proxyCommand) != "":
-		sshClient, proxyCmd, err = dialViaProxyCommand(eff, hostName, sshConfig)
+		sshClient, proxyCmd, err = dialViaProxyCommand(ctx, eff, hostName, sshConfig)
 	default:
-		sshClient, err = sshDial("tcp", addr, sshConfig)
+		sshClient, err = sshDial(ctx, "tcp", addr, sshConfig)
 	}
 	if err != nil {
 		return nil, err
@@ -958,7 +1229,7 @@ func buildSSHConfig(hostName string, eff effectiveHost, authMethods []ssh.AuthMe
 		Auth:              authMethods,
 		HostKeyCallback:   knownHostsCallback,
 		HostKeyAlgorithms: hostKeyAlgorithmsFromPaths(paths, algoAddrs...),
-		Timeout:           15 * time.Second,
+		Timeout:           eff.timeoutOrDefault(),
 	}
 
 	return cfg, nil

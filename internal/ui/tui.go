@@ -358,10 +358,12 @@ func RunTelnetConnect(host telnetconfig.TelnetHost, mode, currentVersion string,
 }
 
 // RunSFTPMode starts the TUI directly in the SFTP file browser for a host.
-func RunSFTPMode(hostName, configFile, currentVersion string, noUpdateCheck bool) error {
+// connectTimeout > 0 overrides the host's ConnectTimeout (--connect-timeout).
+func RunSFTPMode(hostName, configFile, currentVersion string, noUpdateCheck bool, connectTimeout time.Duration) error {
 	calibrateTerminalGlyphs()
 	m := NewModel(nil, configFile, false, currentVersion, noUpdateCheck)
 	m.sftpForm = NewSFTPFormWithLayout(m.styles, m.width, m.height, hostName, configFile, m.appConfig.SFTPLayout)
+	m.sftpForm.connectTimeout = connectTimeout
 	m.viewMode = ViewSFTP
 
 	return runTUIModel(m, "error running SFTP")

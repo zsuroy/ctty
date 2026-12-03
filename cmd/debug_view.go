@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/zsuroy/ctty/internal/config"
+	"github.com/zsuroy/ctty/internal/i18n"
 	"github.com/zsuroy/ctty/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,6 +35,42 @@ func runDebugView(out io.Writer, cfgFile string, width, height int, drawer strin
 	}
 }
 
+// isolateConfigDir points ctty's config lookups at dir for the duration of the
+// debug dump and returns the restore func. Windows reads %APPDATA%, everything
+// else reads XDG_CONFIG_HOME, so both are set: with either left alone the dump
+// would pick up the user's real config.json, tag colors and theme.
+//
+// The active language is reset too. It is process-wide state that another
+// command in the same process (a cobra PreRun calling i18n.Init("auto")) may
+// already have set from the machine's locale, and NewModel no longer touches it
+// once the config file is empty. A diagnostic dump has to be reproducible, so
+// it always renders in English.
+func isolateConfigDir(dir string) (restore func(), err error) {
+	prevXDG, hadXDG := os.LookupEnv("XDG_CONFIG_HOME")
+	prevAppData, hadAppData := os.LookupEnv("APPDATA")
+	prevLang := i18n.CurrentLang()
+	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		return nil, err
+	}
+	if err := os.Setenv("APPDATA", dir); err != nil {
+		return nil, err
+	}
+	i18n.SetLang(i18n.LangEN)
+	return func() {
+		i18n.SetLang(prevLang)
+		if hadXDG {
+			_ = os.Setenv("XDG_CONFIG_HOME", prevXDG)
+		} else {
+			_ = os.Unsetenv("XDG_CONFIG_HOME")
+		}
+		if hadAppData {
+			_ = os.Setenv("APPDATA", prevAppData)
+		} else {
+			_ = os.Unsetenv("APPDATA")
+		}
+	}, nil
+}
+
 func runDebugViewSSH(out io.Writer, cfgFile string, width, height int) error {
 	var hosts []config.SSHHost
 	var err error
@@ -45,6 +82,20 @@ func runDebugViewSSH(out io.Writer, cfgFile string, width, height int) error {
 	if err != nil {
 		return err
 	}
+
+	// Only the app config dir is replaced; the SSH config above is already
+	// parsed. NewModel reads config.json to pick the language, so without this
+	// the dump rendered in whatever language the machine happened to use.
+	dir, err := os.MkdirTemp("", "ctty-debug-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	restore, err := isolateConfigDir(dir)
+	if err != nil {
+		return err
+	}
+	defer restore()
 
 	m := ui.NewModel(hosts, cfgFile, false, AppVersion, true)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
@@ -96,28 +147,11 @@ func runDebugViewManager(out io.Writer, width, height int, manager string) error
 		return err
 	}
 
-	prevXDG, hadXDG := os.LookupEnv("XDG_CONFIG_HOME")
-	prevAppData, hadAppData := os.LookupEnv("APPDATA")
-	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+	restore, err := isolateConfigDir(dir)
+	if err != nil {
 		return err
 	}
-	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME;
-	// without this the debug view would render the user's real sites.
-	if err := os.Setenv("APPDATA", dir); err != nil {
-		return err
-	}
-	defer func() {
-		if hadXDG {
-			_ = os.Setenv("XDG_CONFIG_HOME", prevXDG)
-		} else {
-			_ = os.Unsetenv("XDG_CONFIG_HOME")
-		}
-		if hadAppData {
-			_ = os.Setenv("APPDATA", prevAppData)
-		} else {
-			_ = os.Unsetenv("APPDATA")
-		}
-	}()
+	defer restore()
 
 	styles := ui.NewStyles(width)
 	var form tea.Model

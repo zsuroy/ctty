@@ -61,6 +61,11 @@ type sftpFormModel struct {
 	password   string
 	focusLocal bool
 
+	// connectCancel aborts the in-flight dial/handshake (Esc, q or Ctrl+C
+	// while connecting). connectTimeout > 0 overrides ConnectTimeout.
+	connectCancel  context.CancelFunc
+	connectTimeout time.Duration
+
 	// Download/upload progress (shared between goroutine and TUI)
 	progressDone   int64
 	progressTotal  int64
@@ -125,6 +130,11 @@ type sftpEntriesMsg struct {
 type sftpErrorMsg struct {
 	err error
 }
+
+// sftpConnectCanceledMsg is the result of a connect the user cancelled. It is
+// deliberately inert: the browser was already closed, and a stale one must
+// not touch a newer form.
+type sftpConnectCanceledMsg struct{}
 
 type sftpDownloadResultMsg struct {
 	gen      int
@@ -212,19 +222,56 @@ type sftpPassphrasePromptMsg struct {
 	path string
 }
 
+// newConnectCtx starts a cancellable connect context, replacing (and
+// cancelling) any previous one. Call it synchronously from Update, never from
+// the command goroutine.
+func (m *sftpFormModel) newConnectCtx() (context.Context, context.CancelFunc) {
+	m.cancelConnect()
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = sftpconfig.WithConnectTimeout(ctx, m.connectTimeout)
+	m.connectCancel = cancel
+	return ctx, cancel
+}
+
+// cancelConnect aborts an in-flight connect, if any.
+func (m *sftpFormModel) cancelConnect() {
+	if m.connectCancel != nil {
+		m.connectCancel()
+		m.connectCancel = nil
+	}
+}
+
+// connecting reports whether the "Connecting SFTP..." screen is showing.
+func (m *sftpFormModel) connecting() bool {
+	return m.loading && m.client == nil && m.mode == sftpBrowse
+}
+
+// finishConnect turns a Connect result into a message. A cancelled connect
+// (even one that raced to success) never reaches the password prompt or the
+// error page, and a client that connected after the cancel is closed.
+func (m *sftpFormModel) finishConnect(ctx context.Context, client *sftpconfig.SFTPClient, err error) tea.Msg {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		if client != nil {
+			_ = client.Close()
+		}
+		return sftpConnectCanceledMsg{}
+	}
+	if err != nil {
+		return m.connectErrorMsg(err)
+	}
+	cwd, rerr := client.RealPath(".")
+	if rerr != nil {
+		cwd = "/"
+	}
+	return sftpConnectedMsg{client: client, cwd: cwd}
+}
+
 func (m *sftpFormModel) connectCmd() tea.Cmd {
+	ctx, cancel := m.newConnectCtx()
 	return func() tea.Msg {
-		client, err := sftpconfig.ConnectWithPassword(m.hostName, m.configFile, "")
-		if err != nil {
-			return m.connectErrorMsg(err)
-		}
-
-		cwd, err := client.RealPath(".")
-		if err != nil {
-			cwd = "/"
-		}
-
-		return sftpConnectedMsg{client: client, cwd: cwd}
+		defer cancel()
+		client, err := sftpconfig.ConnectWithPassword(ctx, m.hostName, m.configFile, "")
+		return m.finishConnect(ctx, client, err)
 	}
 }
 
@@ -431,6 +478,9 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampActiveCursor()
 		return m, nil
 
+	case sftpConnectCanceledMsg:
+		return m, nil
+
 	case sftpErrorMsg:
 		m.loadError = msg.err.Error()
 		m.mode = sftpError
@@ -525,6 +575,16 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		// While connecting, Esc / q / Ctrl+C abort the dial and handshake and
+		// return to the host list immediately instead of waiting for the
+		// timeout.
+		if m.connecting() {
+			switch msg.String() {
+			case "esc", "q", "ctrl+c":
+				m.cancelConnect()
+				return m, func() tea.Msg { return sftpDoneMsg{} }
+			}
+		}
 		// Handle error mode
 		if m.mode == sftpError {
 			if msg.String() == "esc" || msg.String() == "enter" || msg.String() == "q" || msg.String() == "ctrl+c" {
@@ -1433,6 +1493,10 @@ func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *sftpFormModel) connectErrorMsg(err error) tea.Msg {
+	// A cancel is not a failed login: never offer a password retry for it.
+	if errors.Is(err, context.Canceled) {
+		return sftpConnectCanceledMsg{}
+	}
 	if sftpconfig.IsPassphraseRequired(err) {
 		var pe *sftpconfig.PassphraseRequiredError
 		path := ""
@@ -1470,24 +1534,19 @@ func (m *sftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.inputBuffer = ""
 		m.loading = true
 		m.mode = sftpBrowse
+		ctx, cancel := m.newConnectCtx()
 		return m, func() tea.Msg {
+			defer cancel()
 			var (
 				client *sftpconfig.SFTPClient
 				err    error
 			)
 			if askPassphrase {
-				client, err = sftpconfig.ConnectWithAuth(m.hostName, m.configFile, m.password, secret)
+				client, err = sftpconfig.ConnectWithAuth(ctx, m.hostName, m.configFile, m.password, secret)
 			} else {
-				client, err = sftpconfig.ConnectWithPassword(m.hostName, m.configFile, secret)
+				client, err = sftpconfig.ConnectWithPassword(ctx, m.hostName, m.configFile, secret)
 			}
-			if err != nil {
-				return m.connectErrorMsg(err)
-			}
-			cwd, err := client.RealPath(".")
-			if err != nil {
-				cwd = "/"
-			}
-			return sftpConnectedMsg{client: client, cwd: cwd}
+			return m.finishConnect(ctx, client, err)
 		}
 
 	case "backspace":
@@ -1601,7 +1660,8 @@ func (m *sftpFormModel) View() string {
 
 	if m.loading && m.client == nil {
 		body := m.styles.FormTitle.Render(" "+i18n.T("sftp.title_remote", m.hostName)+" ") + "\n\n" +
-			"  " + i18n.T("sftp.connecting", m.hostName)
+			"  " + i18n.T("sftp.connecting", m.hostName) + "\n\n" +
+			m.styles.HelpText.Render(i18n.T("sftp.connecting_help"))
 		return renderFormPage(m.styles, m.width, body)
 	}
 

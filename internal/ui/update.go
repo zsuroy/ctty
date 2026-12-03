@@ -627,6 +627,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.viewMode == ViewS3Browse && m.s3Form != nil && m.s3Form.client != nil {
 			_ = m.s3Form.client.Close()
 		}
+		if m.viewMode == ViewSFTP && m.sftpForm != nil {
+			m.sftpForm.cancelConnect()
+		}
 		if m.viewMode == ViewSFTP && m.sftpForm != nil && m.sftpForm.client != nil {
 			_ = m.sftpForm.client.Close()
 		}
@@ -796,6 +799,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case sftpDoneMsg:
+		if m.sftpForm != nil {
+			m.sftpForm.cancelConnect()
+		}
 		if m.sftpForm != nil && m.sftpForm.client != nil {
 			_ = m.sftpForm.client.Close()
 		}

@@ -119,6 +119,21 @@ curl -sSL https://raw.githubusercontent.com/zsuroy/ctty/master/install/unix.sh |
 irm https://raw.githubusercontent.com/zsuroy/ctty/master/install/windows.ps1 | iex
 ```
 
+**Windows（winget）：**
+```powershell
+winget install zsuroy.ctty
+```
+
+两种 Windows 方式请二选一。
+
+**Arch Linux（AUR）：**
+```bash
+yay -S ctty-bin   # 预编译二进制，直接取自本项目的 release
+yay -S ctty       # 从源码编译
+```
+
+二选一，两者冲突。由社区成员维护。
+
 **其他方式：**
 
 *Linux/macOS:*
@@ -383,6 +398,13 @@ ctty sftp rename prod-server /tmp/old.txt /tmp/new.txt
 ctty put prod-server ./app.tar.gz /srv/app.tar.gz
 ctty get prod-server /var/log/app.log ./app.log
 ```
+
+**连接超时与取消：** 显示"正在建立 SFTP 连接…"时，按 `Esc`、`q` 或 `Ctrl+C` 会立刻中止拨号和 SSH 握手（包括 ProxyJump 跳板和 ProxyCommand 子进程）并回到主机列表；`put`/`get`/`sftp …` 按 `Ctrl+C` 同样中止（退出码 130）。每一跳的 TCP 连接和 SSH 握手各自使用该主机在 SSH 配置里的 `ConnectTimeout`（秒数，或 `30s`/`1m`），未设置、为 `0` 或无效时默认 15 秒。`ctty sftp`、`put`、`get`、`scp` 的 `--connect-timeout` 可在单次运行中覆盖：
+```bash
+ctty sftp prod-server --connect-timeout 5s
+ctty get prod-server /var/log/app.log ./app.log --connect-timeout 60
+```
+握手包含认证，所以设置值要大于慢速登录所需时间。
 
 ### FTP 文件传输
 
@@ -1237,7 +1259,7 @@ ctty 支持所有标准 SSH 配置选项：
 - `StrictHostKeyChecking` - 主机密钥验证（`yes`/`no`/`ask`）
 - `UserKnownHostsFile` - known_hosts 文件路径
 - `BatchMode` - 禁用交互式提示（`yes`/`no`）
-- `ConnectTimeout` - 连接超时（秒）
+- `ConnectTimeout` - 连接超时（秒；SFTP 的连接和 SSH 握手也使用它，默认 15 秒）
 - `ControlMaster` - 连接多路复用（`yes`/`no`/`auto`）
 - `ControlPath` - 控制套接字路径
 - `ControlPersist` - 保持连接存活时长
@@ -1470,6 +1492,8 @@ ctty/
 - [@yimeng](https://github.com/yimeng) 贡献 SSH Include 指令支持
 - [@ldreux](https://github.com/ldreux) 贡献多词搜索功能
 - [@qingfengzxr](https://github.com/qingfengzxr) 贡献自定义快捷键支持
+- [@SpecterShell](https://github.com/SpecterShell) 创建 winget 包，并通过 [Dumplings](https://github.com/SpecterShell/Dumplings) 自动跟进版本
+- [@Dominiquini](https://github.com/Dominiquini) 与 [@imjiaoyuan](https://github.com/imjiaoyuan) 维护 AUR 包
 - [Linux.do](https://linux.do) · [V2ex](https://v2ex.com) 开源社区支持
 - Go 社区构建了这些出色的工具
 

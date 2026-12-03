@@ -1,6 +1,7 @@
 package sftpconfig
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -70,7 +71,7 @@ func TestConnectWithAuthUsesProxyCommand(t *testing.T) {
 	commands := []string{}
 	pc := stubProxyCommandInstall(t, &commands)
 
-	client, err := ConnectWithAuth("private", "", "", "")
+	client, err := ConnectWithAuth(context.Background(), "private", "", "", "")
 	if err != nil {
 		t.Fatalf("ConnectWithAuth error = %v", err)
 	}
@@ -99,7 +100,7 @@ func TestConnectWithAuthProxyJumpWinsOverProxyCommand(t *testing.T) {
 	commands := []string{}
 	stubProxyCommandInstall(t, &commands)
 
-	client, err := ConnectWithAuth("private", "", "", "")
+	client, err := ConnectWithAuth(context.Background(), "private", "", "", "")
 	if err != nil {
 		t.Fatalf("ConnectWithAuth error = %v", err)
 	}
@@ -134,7 +135,7 @@ func TestConnectWithAuthProxyCommandFromCTTYParser(t *testing.T) {
 	commands := []string{}
 	stubProxyCommandInstall(t, &commands)
 
-	if _, err := ConnectWithAuth("private", configFile, "", ""); err != nil {
+	if _, err := ConnectWithAuth(context.Background(), "private", configFile, "", ""); err != nil {
 		t.Fatalf("ConnectWithAuth error = %v", err)
 	}
 	if !reflect.DeepEqual(commands, []string{"nc %h %p"}) {
@@ -174,7 +175,7 @@ func TestDialViaProxyCommandReportsChildOutput(t *testing.T) {
 	}
 
 	eff := effectiveHost{hostname: "10.9.9.9", port: "22", proxyCommand: "nc %h %p"}
-	_, _, err := dialViaProxyCommand(eff, "private", &ssh.ClientConfig{})
+	_, _, err := dialViaProxyCommand(context.Background(), eff, "private", &ssh.ClientConfig{})
 	if err == nil || !strings.Contains(err.Error(), "nc: command not found") {
 		t.Fatalf("expected child output in error, got %v", err)
 	}
