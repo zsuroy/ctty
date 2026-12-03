@@ -52,6 +52,8 @@ func TestSFTPLayoutTogglePersists(t *testing.T) {
 	i18n.SetLang("en")
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	m := NewSFTPFormWithLayout(NewStyles(100), 100, 30, "host", "", config.SFTPLayoutDual)

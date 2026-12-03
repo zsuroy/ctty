@@ -321,6 +321,8 @@ func TestAppConfigQuiet(t *testing.T) {
 
 	tempDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tempDir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", tempDir)
 	t.Setenv("HOME", tempDir)
 
 	toSave := GetDefaultAppConfig()
@@ -341,6 +343,8 @@ func TestAppConfigQuiet(t *testing.T) {
 func TestLoadAppConfigBacksUpCorruptedFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	path, err := GetAppConfigPath()

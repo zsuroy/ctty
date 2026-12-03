@@ -50,6 +50,8 @@ func TestNormalizeModeAliases(t *testing.T) {
 func TestSetModePersistsPerHost(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	host := DefaultHost()
@@ -74,6 +76,8 @@ func TestSetModePersistsPerHost(t *testing.T) {
 func TestLoadNormalizesModeField(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	if err := Add(TelnetHost{Name: "H", Host: "h", Mode: "PASSTHROUGH"}); err != nil {
 		t.Fatal(err)
 	}

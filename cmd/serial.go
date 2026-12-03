@@ -45,7 +45,8 @@ opens the assistant monitor. Without a flag the saved device mode wins, then
 the "Serial connect mode" setting, then the standalone default (raw).
 
 Auto-detected ports appear in the TUI only; CLI list/search/info read
-~/.config/ctty/serial.json.`,
+serial.json in ctty's config directory (~/.config/ctty on Unix, %APPDATA%\ctty
+on Windows).`,
 	Args: cobra.ArbitraryArgs,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) >= 1 {

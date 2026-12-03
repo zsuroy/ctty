@@ -208,6 +208,8 @@ func TestAddWithInitialNameFromSearch(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	hosts := []config.SSHHost{{Name: "my-server", Hostname: "1.2.3.4"}}
 	m := NewModel(hosts, "", false, "v1.0.0", true)
 	m.width = 100

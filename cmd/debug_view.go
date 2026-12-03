@@ -97,7 +97,13 @@ func runDebugViewManager(out io.Writer, width, height int, manager string) error
 	}
 
 	prevXDG, hadXDG := os.LookupEnv("XDG_CONFIG_HOME")
+	prevAppData, hadAppData := os.LookupEnv("APPDATA")
 	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		return err
+	}
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME;
+	// without this the debug view would render the user's real sites.
+	if err := os.Setenv("APPDATA", dir); err != nil {
 		return err
 	}
 	defer func() {
@@ -105,6 +111,11 @@ func runDebugViewManager(out io.Writer, width, height int, manager string) error
 			_ = os.Setenv("XDG_CONFIG_HOME", prevXDG)
 		} else {
 			_ = os.Unsetenv("XDG_CONFIG_HOME")
+		}
+		if hadAppData {
+			_ = os.Setenv("APPDATA", prevAppData)
+		} else {
+			_ = os.Unsetenv("APPDATA")
 		}
 	}()
 

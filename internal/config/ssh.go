@@ -60,44 +60,69 @@ func GetDefaultSSHConfigPath() (string, error) {
 	}
 }
 
+// activeConfigDir resolves the config directory from explicit inputs so the
+// per-platform rules can be tested on any host: CI only runs the suite on
+// Linux, so a branch keyed on runtime.GOOS would never execute there.
+//
+// Windows uses %APPDATA%; Unix uses the XDG base directory. XDG_CONFIG_HOME is
+// deliberately ignored on Windows, where it is not a standard variable and
+// only appears by accident (Git Bash, MSYS2, some IDEs). Honouring it there
+// moved config.json, history and credentials out of the directory previous
+// releases used, and the migration that reconciles the legacy directory was
+// gated on the same variable, so nothing was brought across either.
+func activeConfigDir(goos, homeDir, appData, xdgConfigDir string) string {
+	if goos == "windows" {
+		if appData != "" {
+			return filepath.Join(appData, "ctty")
+		}
+		return filepath.Join(homeDir, ".config", "ctty")
+	}
+	if xdgConfigDir != "" {
+		return filepath.Join(xdgConfigDir, "ctty")
+	}
+	return filepath.Join(homeDir, ".config", "ctty")
+}
+
+// legacyConfigDirs returns every directory previous releases could have used
+// for the managed files, in priority order and without duplicates. It is a
+// list rather than a single path because the old code did not agree with
+// itself: the per-protocol stores honoured XDG_CONFIG_HOME on every platform,
+// while snippets.json was hardcoded to ~/.config/ctty and ignored XDG
+// entirely. A Unix user with XDG_CONFIG_HOME set therefore has protocol files
+// under $XDG_CONFIG_HOME/ctty but snippets under ~/.config/ctty, and migrating
+// only the XDG directory leaves the snippets behind for good.
+//
+// This must reproduce the old rules rather than hardcode ~/.config/ctty: a
+// Windows user who had XDG_CONFIG_HOME set keeps their protocol files under
+// $XDG_CONFIG_HOME/ctty, and the migration would otherwise leave them behind.
+func legacyConfigDirs(homeDir, xdgConfigDir string) []string {
+	homeDirPath := filepath.Join(homeDir, ".config", "ctty")
+	if xdgConfigDir == "" {
+		return []string{homeDirPath}
+	}
+	if xdgDir := filepath.Join(xdgConfigDir, "ctty"); filepath.Clean(xdgDir) != filepath.Clean(homeDirPath) {
+		return []string{xdgDir, homeDirPath}
+	}
+	return []string{homeDirPath}
+}
+
 // GetcttyConfigDir returns the ctty config directory
 func GetcttyConfigDir() (string, error) {
 	homeDir, err := getHomeDir()
 	if err != nil {
 		return "", err
 	}
-
-	// XDG_CONFIG_HOME wins on every platform. This keeps all of ctty's
-	// per-user files in one directory and lets tests isolate cleanly by
-	// setting a single variable. When it is unset, Windows uses %APPDATA%
-	// and everything else uses ~/.config, as before.
-	var configDir string
-	if xdgConfigDir := os.Getenv("XDG_CONFIG_HOME"); xdgConfigDir != "" {
-		configDir = filepath.Join(xdgConfigDir, "ctty")
-	} else if runtime.GOOS == "windows" {
-		appData := os.Getenv("APPDATA")
-		if appData != "" {
-			configDir = filepath.Join(appData, "ctty")
-		} else {
-			configDir = filepath.Join(homeDir, ".config", "ctty")
-		}
-	} else {
-		configDir = filepath.Join(homeDir, ".config", "ctty")
-	}
-
-	return configDir, nil
+	return activeConfigDir(runtime.GOOS, homeDir, os.Getenv("APPDATA"), os.Getenv("XDG_CONFIG_HOME")), nil
 }
 
-// LegacyConfigDir is the directory ctty used before all per-protocol files
-// were unified. Historically FTP/WebDAV/S3/serial/telnet/snippets were
-// written here while the main config lived in %APPDATA% on Windows, so
-// backups that only walked GetcttyConfigDir silently missed them.
-func LegacyConfigDir() (string, error) {
+// LegacyConfigDirs returns every directory previous releases used for the
+// per-protocol stores and snippets. See legacyConfigDirs for the exact rules.
+func LegacyConfigDirs() ([]string, error) {
 	homeDir, err := getHomeDir()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return filepath.Join(homeDir, ".config", "ctty"), nil
+	return legacyConfigDirs(homeDir, os.Getenv("XDG_CONFIG_HOME")), nil
 }
 
 // GetcttyBackupDir returns the ctty backup directory

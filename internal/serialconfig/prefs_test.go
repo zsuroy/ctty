@@ -40,6 +40,8 @@ func TestSerialPrefsDefaults(t *testing.T) {
 func TestSerialPrefsQuickKeyAndPrefixLegacy(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	path := filepath.Join(dir, "ctty", "serial-prefs.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
@@ -107,6 +109,8 @@ func TestSerialPrefsNormalize(t *testing.T) {
 func TestSerialPrefsLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 
 	// Missing file returns defaults without creating anything.
 	p, err := LoadSerialPrefs()
@@ -148,6 +152,8 @@ func TestSerialPrefsLoadSaveRoundTrip(t *testing.T) {
 func TestSerialPrefsMalformedFallsBack(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	path := filepath.Join(dir, "ctty", "serial-prefs.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
@@ -167,6 +173,8 @@ func TestSerialPrefsMalformedFallsBack(t *testing.T) {
 func TestSerialPrefsSaveNormalizesOnDisk(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	// Save an out-of-range value; it must be clamped before writing.
 	if err := SaveSerialPrefs(SerialPrefs{IntervalMs: 5, MaxLines: 999999}); err != nil {
 		t.Fatalf("save: %v", err)
@@ -188,6 +196,8 @@ func TestSerialPrefsCrlfDefaultAndLegacy(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	// Simulate a pre-CRLF config file that has no "crlf" key.
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {

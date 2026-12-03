@@ -36,8 +36,9 @@ var webdavCmd = &cobra.Command{
 	Short: "Open WebDAV site manager / browser, or query saved sites",
 	Long: `Open the WebDAV site manager TUI, query saved sites, or browse/transfer via WebDAV.
 
-Site inventory: ~/.config/ctty/webdav.json
-Passwords (encrypted vault): ~/.config/ctty/credentials.json under webdav: names.
+Site inventory: webdav.json in ctty's config directory (~/.config/ctty on
+Unix, %APPDATA%\ctty on Windows).
+Passwords (encrypted vault): credentials.json under webdav: names.
 
 Forms:
   ctty webdav                          List and manage saved WebDAV sites (TUI)

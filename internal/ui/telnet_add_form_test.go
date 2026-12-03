@@ -86,6 +86,8 @@ func TestTelnetAddForm_Submit(t *testing.T) {
 	// writes both telnet.json and the credential vault. Keep both isolated.
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -216,6 +218,8 @@ func TestTelnetAddForm_ValidationErrorUsesTelnetLocale(t *testing.T) {
 func TestTelnetAddForm_SubmitStoresCredentials(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -286,6 +290,8 @@ func TestTelnetAddForm_SubmitStoresCredentials(t *testing.T) {
 func TestTelnetAddForm_RenameHonoursPasswordEdits(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -343,6 +349,8 @@ func TestTelnetAddForm_RenameHonoursPasswordEdits(t *testing.T) {
 func TestTelnetAddFormVaultFailureRollsBackConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(credential.ResetStoreForTest)
@@ -400,6 +408,8 @@ func TestTelnetAddFormVaultFailureRollsBackConfig(t *testing.T) {
 func TestTelnetAddFormPersistsConnectMode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	f := newTelnetAddForm(NewStyles(80), 80, 24, nil)
@@ -422,6 +432,8 @@ func TestTelnetAddFormPersistsConnectMode(t *testing.T) {
 func TestTelnetAddFormDefaultsToInherit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	f := newTelnetAddForm(NewStyles(80), 80, 24, nil)

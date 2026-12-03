@@ -13,6 +13,8 @@ import (
 func TestS3ListSearchInfoJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	if err := s3config.Add(s3config.S3Site{
@@ -78,6 +80,8 @@ func TestS3ListSearchInfoJSON(t *testing.T) {
 func TestS3Completions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	_ = s3config.Add(s3config.S3Site{Name: "alpha-s3", Endpoint: "s3.alpha.test"})

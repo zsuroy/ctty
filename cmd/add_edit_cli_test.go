@@ -22,6 +22,8 @@ func TestAddEditNonInteractiveRoundTrip(t *testing.T) {
 
 	// Isolate credential/backup dirs
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	origConfig := configFile
@@ -138,6 +140,8 @@ func TestAddForceOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	origConfig := configFile

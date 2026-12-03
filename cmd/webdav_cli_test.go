@@ -13,6 +13,8 @@ import (
 func TestWebDAVListSearchInfoJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	if err := webdavconfig.Add(webdavconfig.WebDAVSite{
@@ -79,6 +81,8 @@ func TestWebDAVListSearchInfoJSON(t *testing.T) {
 func TestWebDAVCompletions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	_ = webdavconfig.Add(webdavconfig.WebDAVSite{Name: "alpha", URL: "https://alpha.test"})

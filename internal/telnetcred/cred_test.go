@@ -14,12 +14,16 @@ func isolateVault(t *testing.T) {
 	dir := t.TempDir()
 	originalXDG := os.Getenv("XDG_CONFIG_HOME")
 	originalHome := os.Getenv("HOME")
+	originalAppData := os.Getenv("APPDATA")
 	os.Setenv("XDG_CONFIG_HOME", dir)
 	os.Setenv("HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	os.Setenv("APPDATA", dir)
 	credential.ResetStoreForTest()
 	t.Cleanup(func() {
 		os.Setenv("XDG_CONFIG_HOME", originalXDG)
 		os.Setenv("HOME", originalHome)
+		os.Setenv("APPDATA", originalAppData)
 		credential.ResetStoreForTest()
 	})
 }

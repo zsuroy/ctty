@@ -11,6 +11,8 @@ func isolateConfig(t *testing.T) string {
 	t.Helper()
 	tempDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tempDir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", tempDir)
 	t.Setenv("HOME", tempDir)
 	return tempDir
 }

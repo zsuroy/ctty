@@ -73,8 +73,11 @@ Examples:
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		// Unify per-protocol config files into one directory before anything
 		// reads them. Windows used to keep the main config in %APPDATA% while
-		// FTP/WebDAV/S3/serial/telnet/snippets lived in ~/.config/ctty, which
-		// made backups silently miss half the user's settings.
+		// FTP/WebDAV/S3/serial/telnet/snippets lived under ~/.config/ctty
+		// (or $XDG_CONFIG_HOME/ctty), which made backups silently miss half
+		// the user's settings. The old directory is the one the stores
+		// resolved back then, not a hardcoded path, so a Windows user who had
+		// XDG_CONFIG_HOME set is migrated too.
 		for _, err := range config.MigrateLegacyConfigDir() {
 			fmt.Fprintf(os.Stderr, "Warning: config migration: %v\n", err)
 		}

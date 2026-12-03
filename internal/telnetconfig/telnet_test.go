@@ -15,11 +15,15 @@ func isolateConfig(t *testing.T) string {
 
 	originalXDG := os.Getenv("XDG_CONFIG_HOME")
 	originalHome := os.Getenv("HOME")
+	originalAppData := os.Getenv("APPDATA")
 	os.Setenv("XDG_CONFIG_HOME", tempDir)
 	os.Setenv("HOME", tempDir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	os.Setenv("APPDATA", tempDir)
 	t.Cleanup(func() {
 		os.Setenv("XDG_CONFIG_HOME", originalXDG)
 		os.Setenv("HOME", originalHome)
+		os.Setenv("APPDATA", originalAppData)
 	})
 	return tempDir
 }

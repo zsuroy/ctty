@@ -14,6 +14,8 @@ import (
 func TestSerialListJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	dev := serialconfig.DefaultDevice()
@@ -62,6 +64,8 @@ func TestSerialListJSON(t *testing.T) {
 func TestTelnetListSearchJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 
 	if err := telnetconfig.Add(telnetconfig.TelnetHost{

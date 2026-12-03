@@ -23,6 +23,8 @@ func TestQuickCmdDefaults(t *testing.T) {
 func TestQuickCmdLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 
 	// Missing file returns defaults without creating anything.
 	cmds, err := LoadQuickCmds()
@@ -146,6 +148,8 @@ func TestQuickCmdModbusFrameIsCompleteAndValid(t *testing.T) {
 func TestQuickCmdLoadMigratesLegacyModbusFrame(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// Windows resolves the config dir from %APPDATA%, not XDG_CONFIG_HOME.
+	t.Setenv("APPDATA", dir)
 	cfgDir := filepath.Join(dir, "ctty")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
