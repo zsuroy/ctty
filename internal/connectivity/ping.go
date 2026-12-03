@@ -2,8 +2,10 @@ package connectivity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -150,8 +152,19 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 	sshConfig := &ssh.ClientConfig{
 		User:            host.User,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // For ping purposes only
-		Timeout:         time.Second * 2,             // Short timeout for handshake
+		Timeout:         pm.timeout,
 	}
+
+	// ssh.ClientConfig.Timeout only applies to ssh.Dial, not NewClientConn.
+	// Without a deadline, a peer that accepts TCP and never sends a banner
+	// (fake-ip sinkhole, tarpit) blocks the handshake and leaks this goroutine.
+	if deadline, ok := pingCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else if pm.timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(pm.timeout))
+	}
+	stopWatch := context.AfterFunc(pingCtx, func() { _ = conn.Close() })
+	defer stopWatch()
 
 	// We don't need to authenticate, just check if SSH is responding
 	sshConn, _, _, err := ssh.NewClientConn(conn, net.JoinHostPort(hostname, port), sshConfig)
@@ -162,9 +175,12 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 	duration := time.Since(start)
 
 	// Even if SSH handshake fails, if we got a TCP connection, consider it online
-	// This handles cases where authentication fails but the host is reachable
+	// This handles cases where authentication fails but the host is reachable.
+	// A deadline or cancelled context is not reachability: a silent sinkhole
+	// that accepted TCP must be Offline, even when the error is a local close
+	// from the watchdog rather than a timeout.
 	status := StatusOnline
-	if err != nil && isConnectionError(err) {
+	if err != nil && (isConnectionError(err) || pingCtx.Err() != nil) {
 		status = StatusOffline
 	}
 
@@ -256,6 +272,16 @@ func (pm *PingManager) PingAllHosts(ctx context.Context, hosts []config.SSHHost)
 func isConnectionError(err error) bool {
 	if err == nil {
 		return false
+	}
+
+	if errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
 	}
 
 	errStr := err.Error()
