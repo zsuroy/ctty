@@ -402,6 +402,13 @@ ctty put prod-server ./app.tar.gz /srv/app.tar.gz
 ctty get prod-server /var/log/app.log ./app.log
 ```
 
+**Connect timeout and cancel:** while "Connecting SFTP…" is showing, `Esc`, `q` or `Ctrl+C` aborts the dial and SSH handshake at once (including ProxyJump hops and a ProxyCommand child) and returns to the host list; `put`/`get`/`sftp …` abort on `Ctrl+C` (exit status 130). The timeout for the TCP connect and, separately, for the SSH handshake of each hop is the host's `ConnectTimeout` from your SSH config (seconds, or `30s`/`1m`), defaulting to 15s when unset, `0` or invalid. `--connect-timeout` on `ctty sftp`, `put`, `get` and `scp` overrides it for that run:
+```bash
+ctty sftp prod-server --connect-timeout 5s
+ctty get prod-server /var/log/app.log ./app.log --connect-timeout 60
+```
+The handshake includes authentication, so keep the value above what a slow login needs.
+
 
 ### FTP File Transfer
 
@@ -1256,7 +1263,7 @@ You can add any valid SSH option using the "SSH Options" field in the interactiv
 - `StrictHostKeyChecking` - Host key verification (`yes`/`no`/`ask`)
 - `UserKnownHostsFile` - Path to known hosts file
 - `BatchMode` - Disable interactive prompts (`yes`/`no`)
-- `ConnectTimeout` - Connection timeout in seconds
+- `ConnectTimeout` - Connection timeout in seconds (also used by SFTP for the connect and SSH handshake; default 15s)
 - `ControlMaster` - Connection multiplexing (`yes`/`no`/`auto`)
 - `ControlPath` - Path for control socket
 - `ControlPersist` - Keep connection alive duration

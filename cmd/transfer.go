@@ -122,8 +122,7 @@ func hostCompletionFirstArg(cmd *cobra.Command, args []string, toComplete string
 func runPut(hostName, localPath, remotePath string) {
 	client, err := connectTransferClient(hostName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitConnectError(err)
 	}
 	defer client.Close()
 
@@ -154,8 +153,7 @@ func runPut(hostName, localPath, remotePath string) {
 func runGet(hostName, remotePath, localPath string) {
 	client, err := connectTransferClient(hostName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitConnectError(err)
 	}
 	defer client.Close()
 
@@ -201,7 +199,8 @@ func runSCP(src, dst string) {
 }
 
 func init() {
-	RootCmd.AddCommand(putCmd)
-	RootCmd.AddCommand(getCmd)
-	RootCmd.AddCommand(scpCmd)
+	for _, c := range []*cobra.Command{putCmd, getCmd, scpCmd} {
+		c.Flags().StringVar(&sftpConnectTimeoutFlag, "connect-timeout", "", connectTimeoutUsage)
+		RootCmd.AddCommand(c)
+	}
 }

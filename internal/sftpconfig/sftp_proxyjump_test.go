@@ -1,6 +1,7 @@
 package sftpconfig
 
 import (
+	"context"
 	"errors"
 	"net"
 	"reflect"
@@ -114,7 +115,7 @@ func stubJumpDial(t *testing.T) (dialed *[]string, via *[]string) {
 
 	origDial := sshDial
 	t.Cleanup(func() { sshDial = origDial })
-	sshDial = func(_, addr string, _ *ssh.ClientConfig) (*ssh.Client, error) {
+	sshDial = func(_ context.Context, _, addr string, _ *ssh.ClientConfig) (*ssh.Client, error) {
 		direct = append(direct, addr)
 		return &ssh.Client{}, nil
 	}
@@ -149,7 +150,7 @@ func TestConnectWithAuthUsesProxyJump(t *testing.T) {
 	})
 	direct, through := stubJumpDial(t)
 
-	client, err := ConnectWithAuth("private", "", "", "")
+	client, err := ConnectWithAuth(context.Background(), "private", "", "", "")
 	if err != nil {
 		t.Fatalf("ConnectWithAuth error = %v", err)
 	}
@@ -174,7 +175,7 @@ func TestConnectWithAuthWithoutProxyJumpStaysDirect(t *testing.T) {
 	})
 	direct, through := stubJumpDial(t)
 
-	if _, err := ConnectWithAuth("public", "", "", ""); err != nil {
+	if _, err := ConnectWithAuth(context.Background(), "public", "", "", ""); err != nil {
 		t.Fatalf("ConnectWithAuth error = %v", err)
 	}
 

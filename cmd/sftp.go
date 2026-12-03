@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/zsuroy/ctty/internal/config"
@@ -37,6 +40,10 @@ Root-level transfers remain:
   ctty put <host> <local> <remote>   (upload)
   ctty get <host> <remote> <local>   (download)
   ctty scp <src> <dst>               (scp-style)
+
+Connecting: Esc/q/Ctrl+C cancels the TUI connect; Ctrl+C cancels CLI ops (exit 130).
+The connect and SSH handshake timeout is the host's ConnectTimeout (default 15s);
+--connect-timeout overrides it.
 
 Agents: prefer --format json for ls; never open the TUI.`,
 	Args: cobra.ArbitraryArgs,
@@ -74,7 +81,12 @@ Agents: prefer --format json for ls; never open the TUI.`,
 		// Reaching here means it's a host name for the TUI.
 		if len(args) == 1 {
 			hostName := args[0]
-			if err := ui.RunSFTPMode(hostName, configFile, AppVersion, noUpdateCheck); err != nil {
+			timeout, terr := connectTimeoutOverride()
+			if terr != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", terr)
+				os.Exit(2)
+			}
+			if err := ui.RunSFTPMode(hostName, configFile, AppVersion, noUpdateCheck, timeout); err != nil {
 				log.Fatalf("Error running SFTP mode: %v", err)
 			}
 			fmt.Println()
@@ -107,23 +119,64 @@ func completeSFTPHosts(toComplete string) []string {
 	return out
 }
 
+// sftpConnectTimeoutFlag holds --connect-timeout for sftp, put, get and scp.
+// Empty means "use the host's ConnectTimeout, else 15s".
+var sftpConnectTimeoutFlag string
+
+const connectTimeoutUsage = "Connect and SSH handshake timeout per hop, in seconds or like 30s/1m (default: the host's ConnectTimeout, else 15s)"
+
+// connectTimeoutOverride parses --connect-timeout. Unlike an ssh config value,
+// an explicit but invalid flag is an error rather than silently ignored.
+func connectTimeoutOverride() (time.Duration, error) {
+	v := strings.TrimSpace(sftpConnectTimeoutFlag)
+	if v == "" {
+		return 0, nil
+	}
+	d := sftpconfig.ParseConnectTimeout(v)
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid --connect-timeout %q (use seconds like 10, or 30s, 1m)", v)
+	}
+	return d, nil
+}
+
 func connectSFTPClient(hostName string) *sftpconfig.SFTPClient {
 	client, err := dialSFTPClient(hostName)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitConnectError(err)
 	}
 	return client
 }
 
+// exitConnectError reports a connect failure and exits; Ctrl+C is reported as
+// canceled with the conventional 130 status instead of a generic error.
+func exitConnectError(err error) {
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "Canceled")
+		os.Exit(130)
+	}
+	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	os.Exit(1)
+}
+
 func dialSFTPClient(hostName string) (*sftpconfig.SFTPClient, error) {
-	client, err := sftpconfig.ConnectWithPassword(hostName, configFile, "")
+	timeout, err := connectTimeoutOverride()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
+	// Ctrl+C aborts the dial and handshake. stop() runs once connected so the
+	// default SIGINT behavior is restored for the transfer itself.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	ctx = sftpconfig.WithConnectTimeout(ctx, timeout)
+
+	client, err := sftpconfig.ConnectWithPassword(ctx, hostName, configFile, "")
 	if sftpconfig.IsPassphraseRequired(err) {
 		passphrase, perr := promptPrivateKeyPassphrase(err)
 		if perr != nil {
 			return nil, perr
 		}
-		client, err = sftpconfig.ConnectWithAuth(hostName, configFile, "", passphrase)
+		client, err = sftpconfig.ConnectWithAuth(ctx, hostName, configFile, "", passphrase)
 	}
 	return client, err
 }
@@ -263,6 +316,7 @@ var sftpRenameCmd = &cobra.Command{
 
 func init() {
 	RootCmd.AddCommand(sftpCmd)
+	sftpCmd.PersistentFlags().StringVar(&sftpConnectTimeoutFlag, "connect-timeout", "", connectTimeoutUsage)
 	sftpLsCmd.Flags().StringVar(&sftpLsFormat, "format", "", "Output format: json (for ls)")
 	sftpCmd.AddCommand(sftpLsCmd)
 	sftpCmd.AddCommand(sftpMkdirCmd)

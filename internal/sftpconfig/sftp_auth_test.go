@@ -1,6 +1,7 @@
 package sftpconfig
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -394,11 +395,11 @@ func TestConnectWithAuthReleasesAgentAfterDial(t *testing.T) {
 
 	origDial := sshDial
 	t.Cleanup(func() { sshDial = origDial })
-	sshDial = func(string, string, *ssh.ClientConfig) (*ssh.Client, error) {
+	sshDial = func(context.Context, string, string, *ssh.ClientConfig) (*ssh.Client, error) {
 		return &ssh.Client{}, nil
 	}
 
-	client, err := ConnectWithAuth("ctty-test-host", "", "", "")
+	client, err := ConnectWithAuth(context.Background(), "ctty-test-host", "", "", "")
 	if err != nil {
 		t.Fatalf("ConnectWithAuth error: %v", err)
 	}
@@ -417,11 +418,11 @@ func TestConnectWithAuthReleasesAgentWhenDialFails(t *testing.T) {
 	dialErr := errors.New("dial refused")
 	origDial := sshDial
 	t.Cleanup(func() { sshDial = origDial })
-	sshDial = func(string, string, *ssh.ClientConfig) (*ssh.Client, error) {
+	sshDial = func(context.Context, string, string, *ssh.ClientConfig) (*ssh.Client, error) {
 		return nil, dialErr
 	}
 
-	if _, err := ConnectWithAuth("ctty-test-host", "", "", ""); !errors.Is(err, dialErr) {
+	if _, err := ConnectWithAuth(context.Background(), "ctty-test-host", "", "", ""); !errors.Is(err, dialErr) {
 		t.Fatalf("expected dial error, got %v", err)
 	}
 	if got := conn.closes.Load(); got != 1 {
