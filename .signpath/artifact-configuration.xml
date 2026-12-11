@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paste into SignPath: Project > Artifact Configurations (slug: windows-zips).
+  The workflow artifact is a ZIP whose root is:
+    ctty_Windows_x86_64.zip  (ctty.exe, LICENSE, README.md)
+    ctty_Windows_i386.zip    (ctty.exe, LICENSE, README.md)
+  Nested <zip-file> entries sign ctty.exe inside each archive and repack it.
+  "version" is the release tag without a leading "v" (e.g. 1.4.3).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <zip-file path="ctty_Windows_x86_64.zip">
+      <pe-file path="ctty.exe"
+               product-name="ctty"
+               product-version="${version}"
+               file-version="${version}"
+               company-name="Suroy"
+               original-filename="ctty.exe">
+        <authenticode-sign />
+      </pe-file>
+    </zip-file>
+    <zip-file path="ctty_Windows_i386.zip">
+      <pe-file path="ctty.exe"
+               product-name="ctty"
+               product-version="${version}"
+               file-version="${version}"
+               company-name="Suroy"
+               original-filename="ctty.exe">
+        <authenticode-sign />
+      </pe-file>
+    </zip-file>
+  </zip-file>
+</artifact-configuration>

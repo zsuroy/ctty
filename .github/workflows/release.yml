@@ -43,8 +43,89 @@ jobs:
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean
+          # Default path (SIGNPATH_ENABLED not "true"): release --clean, as on master.
+          # SignPath path: --draft creates the GitHub release as a draft, so nothing
+          # is public until the Windows archives are signed. brews.skip_upload in
+          # .goreleaser.yaml reads SIGNPATH_ENABLED and skips the tap push.
+          args: release --clean${{ vars.SIGNPATH_ENABLED == 'true' && ' --draft' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Token for updating Homebrew tap (create this secret in your repo settings)
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+
+      # SignPath path: the release exists as a draft. Sign ctty.exe inside the
+      # Windows archives, replace those draft assets, publish the draft, then
+      # push the Homebrew formula GoReleaser generated.
+      - name: Upload Windows release archives
+        id: upload-windows-archives
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-release-archives
+          path: dist/ctty_Windows_*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Determine version for SignPath metadata check
+        id: signpath-version
+        if: vars.SIGNPATH_ENABLED == 'true'
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Submit signing request to SignPath
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-windows-archives.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: '14400'
+          output-artifact-directory: signpath-signed
+          parameters: |
+            version: "${{ steps.signpath-version.outputs.version }}"
+
+      - name: Replace signed Windows archives, publish the draft, update tap
+        if: vars.SIGNPATH_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          for z in ctty_Windows_x86_64.zip ctty_Windows_i386.zip; do
+            cp "signpath-signed/$z" "dist/$z"
+            sum="$(sha256sum "dist/$z" | cut -d' ' -f1)"
+            awk -v z="$z" -v s="$sum" '$2 == z { print s "  " z; next } { print }' dist/checksums.txt > dist/checksums.txt.new
+            mv dist/checksums.txt.new dist/checksums.txt
+          done
+          ( cd dist && sha256sum -c checksums.txt --quiet )
+
+          # gh finds a draft by its pending tag (GraphQL), so the tag name works.
+          gh release upload "$tag" dist/ctty_Windows_x86_64.zip dist/ctty_Windows_i386.zip dist/checksums.txt --clobber
+          case "${tag#v}" in
+            *-*) gh release edit "$tag" --draft=false --prerelease ;;
+            *) gh release edit "$tag" --draft=false --latest ;;
+          esac
+
+          # Homebrew tap: only for stable tags (brews.skip_upload: auto).
+          case "${tag#v}" in
+            *-*) echo "prerelease tag, skipping Homebrew tap"; exit 0 ;;
+          esac
+          if [ -z "${HOMEBREW_TAP_GITHUB_TOKEN:-}" ]; then
+            echo "::warning title=Homebrew tap not updated::HOMEBREW_TAP_GITHUB_TOKEN is not set"
+            exit 0
+          fi
+          tmp="$(mktemp -d)"
+          git clone --quiet "https://x-access-token:${HOMEBREW_TAP_GITHUB_TOKEN}@github.com/zsuroy/homebrew-ctty.git" "$tmp/tap"
+          cp dist/homebrew/ctty.rb "$tmp/tap/ctty.rb"
+          if git -C "$tmp/tap" diff --quiet; then
+            echo "Homebrew formula already up to date"
+          else
+            git -C "$tmp/tap" -c user.name=goreleaserbot -c user.email=bot@goreleaser.com commit --quiet -am "Brew formula update for ctty version $tag"
+            git -C "$tmp/tap" push --quiet origin HEAD
+            echo "Homebrew tap updated"
+          fi

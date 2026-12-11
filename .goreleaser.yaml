@@ -4,11 +4,20 @@ project_name: ctty
 before:
   hooks:
   - go mod tidy
+  # SignPath Foundation requires VERSIONINFO on signed Windows binaries.
+  # .Version already has the leading "v" stripped for tags; snapshot versions
+  # use "{{ .Tag }}-snapshot-…" so trimprefix "v" is needed. -propagate-ver-strings
+  # accepts a leading x.y.z and ignores a prerelease/snapshot suffix.
+  # resource_windows_*.syso are only linked into Windows builds.
+  - 'go tool goversioninfo -platform-specific -propagate-ver-strings -product-version {{ trimprefix .Version "v" }} -file-version {{ trimprefix .Version "v" }} .signpath/versioninfo.json'
   - go test ./...
 
 builds:
 - id: ctty
-  main: ./main.go
+  # Package build (".") is required so Windows links resource_windows_*.syso.
+  # Side effect: all binaries get module path github.com/zsuroy/ctty and vcs=git
+  # build info (main: ./main.go used command-line-arguments and omitted vcs).
+  main: .
   binary: ctty
   goos:
   - linux
@@ -41,7 +50,7 @@ builds:
 # must be on PATH (see release workflow); one entry per arch because
 # each needs its own CC.
 - id: ctty-android-arm64
-  main: ./main.go
+  main: .
   binary: ctty
   goos:
   - android
@@ -56,7 +65,7 @@ builds:
   flags:
   - -trimpath
 - id: ctty-android-arm
-  main: ./main.go
+  main: .
   binary: ctty
   goos:
   - android
@@ -126,9 +135,12 @@ brews:
     email: bot@goreleaser.com
   commit_msg_template: "Brew formula update for {{ .ProjectName }} version {{ .Tag }}"
   homepage: "https://github.com/zsuroy/ctty"
-  description: "A lightweight terminal connection manager for SSH, serial, and SFTP"
+  description: "A lightweight, all-in-one connection manager for SSH, Serial, Telnet, SFTP, FTP, WebDAV, and S3 in a single TUI"
   license: MIT
-  skip_upload: auto
+  # SignPath signing path: GoReleaser creates the release as a draft, so the
+  # formula is generated into dist/homebrew/ but not pushed. The workflow
+  # pushes it after the draft is published. skip_upload is templated.
+  skip_upload: '{{ if eq (indexOrDefault .Env "SIGNPATH_ENABLED" "") "true" }}true{{ else }}auto{{ end }}'
   # Test command to verify installation
   test: |
     system "#{bin}/ctty --version"
