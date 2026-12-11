@@ -1465,6 +1465,13 @@ Automated releases are built for multiple platforms:
 | macOS | Apple Silicon | [ctty_Darwin_arm64.tar.gz](https://github.com/zsuroy/ctty/releases/latest/download/ctty_Darwin_arm64.tar.gz) |
 | Windows | AMD64 | [ctty_Windows_x86_64.zip](https://github.com/zsuroy/ctty/releases/latest/download/ctty_Windows_x86_64.zip) |
 
+## 🔏 Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers, reviewers, and approvers:** [@zsuroy](https://github.com/zsuroy)
+- **Privacy policy:** This program does not transfer information to other networked systems unless requested by the user, except for an optional startup update check against GitHub Releases (disable with `--no-update-check` or `check_for_updates: false`).
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. For major changes, please open an issue first to discuss what you would like to change.

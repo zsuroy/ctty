@@ -65,3 +65,6 @@ release/
 
 .omo/
 /docs/dev
+
+# Generated Windows VERSIONINFO resources (goreleaser before hook)
+resource_windows_*.syso

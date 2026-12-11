@@ -1466,6 +1466,13 @@ ctty/
 | macOS | Apple Silicon | [ctty_Darwin_arm64.tar.gz](https://github.com/zsuroy/ctty/releases/latest/download/ctty_Darwin_arm64.tar.gz) |
 | Windows | AMD64 | [ctty_Windows_x86_64.zip](https://github.com/zsuroy/ctty/releases/latest/download/ctty_Windows_x86_64.zip) |
 
+## 🔏 代码签名政策（Code signing policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **提交、审核与签名批准人：** [@zsuroy](https://github.com/zsuroy)
+- **隐私说明：** 除非用户主动请求，本程序不会向其他网络系统传输任何信息；启动时默认会向 GitHub Releases 检查更新，可通过 `--no-update-check` 或配置 `check_for_updates: false` 关闭。
+
 ## 🤝 贡献
 
 欢迎贡献！请随时提交 Pull Request。对于重大更改，请先开 issue 讨论你想更改的内容。
