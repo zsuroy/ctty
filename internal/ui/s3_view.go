@@ -65,8 +65,11 @@ type s3FormModel struct {
 	transferCancel context.CancelFunc
 	queue          s3TransferQueue
 
-	inputBuffer  string
-	inputPrompt  string
+	// Shared single-line input for mkdir/rename, backed by bubbles
+	// textinput (same component as the search bar). It owns the cursor,
+	// so left/right/Home/End/Delete/ctrl+w and friends work without
+	// hand-rolled editing code.
+	lineInput    textinput.Model
 	selected     *s3client.RemoteEntry
 	statusMsg    string
 	statusExpiry time.Time
@@ -212,6 +215,7 @@ func NewS3FormWithLayout(styles Styles, width, height int, siteName string, layo
 	m.searchInput.Placeholder = i18n.T("search.placeholder")
 	m.searchInput.CharLimit = 50
 	m.searchInput.Width = searchInputWidth(width, i18n.T("search.prompt"))
+	m.lineInput = textinput.New()
 
 	h := m.paneTableHeight()
 	m.table = table.New(table.WithColumns(m.remoteColumns()), table.WithHeight(h), table.WithFocused(true))
@@ -233,6 +237,7 @@ func (m *s3FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.styles = NewStyles(m.width)
 		m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+		m.updateLineInputWidth()
 		h := m.paneTableHeight()
 		m.table.SetHeight(h)
 		m.localTbl.SetHeight(h)
@@ -298,7 +303,7 @@ func (m *s3FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(i18n.T("s3.mkdir_failed"), msg.err.Error()))
 		}
 		m.mode = s3Browse
-		m.inputBuffer = ""
+		m.lineInput.SetValue("")
 		return m, fetchS3EntriesCmd(m.client, m.cwd)
 
 	case s3RenameResultMsg:
@@ -310,7 +315,7 @@ func (m *s3FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(i18n.T("s3.rename_failed"), msg.err.Error()))
 		}
 		m.mode = s3Browse
-		m.inputBuffer = ""
+		m.lineInput.SetValue("")
 		return m, fetchS3EntriesCmd(m.client, m.cwd)
 
 	case s3DeleteResultMsg:
@@ -442,9 +447,7 @@ func (m *s3FormModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.localOp = m.focusLocal
 		m.mode = s3MkdirInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("s3.mkdir_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("s3.mkdir_prompt"), "", false, m.width-2)
 
 	case "R":
 		if m.transferring {
@@ -802,45 +805,73 @@ func (m *s3FormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *s3FormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.Type {
 	case tea.KeyEnter:
-		name := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		name := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = s3Browse
 		if name == "" {
-			return m, nil
+			return m, cmd
 		}
 		if m.localOp {
 			m.localOp = false
 			if err := os.MkdirAll(filepath.Join(m.localCwd, name), 0755); err != nil {
-				return m, m.setStatus(fmt.Sprintf(i18n.T("s3.mkdir_failed"), err))
+				return m, tea.Batch(cmd, m.setStatus(fmt.Sprintf(i18n.T("s3.mkdir_failed"), err)))
 			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("s3.dir_created"), name))
-			return m, nil
+			return m, cmd
 		}
 		m.loading = true
 		remoteTarget := path.Join(m.cwd, name)
 		client := m.client
-		return m, func() tea.Msg {
+		return m, tea.Batch(cmd, func() tea.Msg {
 			ctx, cancel := s3ControlCtx()
 			defer cancel()
 			err := client.Mkdir(ctx, remoteTarget)
 			return s3MkdirResultMsg{name: name, success: err == nil, err: err}
-		}
+		})
 	case tea.KeyEsc:
+		m.closeLineInput()
 		m.mode = s3Browse
-		m.inputBuffer = ""
 		m.localOp = false
-		return m, nil
-	case tea.KeyBackspace:
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-	case tea.KeyRunes:
-		m.inputBuffer += string(msg.Runes)
+		return m, cmd
 	}
-	return m, nil
+	return m, cmd
+}
+
+// openLineInput focuses the shared mkdir/rename/password input with the
+// given prompt and initial value. The cursor starts at the end, matching
+// the old prefilled-rename behaviour. containerWidth is the width of the
+// container the input line renders in (the browser pane, or the form
+// page for passwords).
+func (m *s3FormModel) openLineInput(prompt, value string, echoPassword bool, containerWidth int) tea.Cmd {
+	m.lineInput.Prompt = prompt + " "
+	if echoPassword {
+		m.lineInput.EchoMode = textinput.EchoPassword
+	} else {
+		m.lineInput.EchoMode = textinput.EchoNormal
+	}
+	m.lineInput.Width = lineInputWidth(containerWidth, m.lineInput.Prompt)
+	m.lineInput.SetValue(value)
+	m.lineInput.CursorEnd()
+	return m.lineInput.Focus()
+}
+
+// closeLineInput blurs the shared input and clears its value.
+func (m *s3FormModel) closeLineInput() {
+	m.lineInput.Blur()
+	m.lineInput.SetValue("")
+}
+
+// updateLineInputWidth re-fits the shared input after a resize.
+func (m *s3FormModel) updateLineInputWidth() {
+	switch m.mode {
+	case s3MkdirInput, s3RenameInput:
+		m.lineInput.Width = lineInputWidth(m.width-2, m.lineInput.Prompt)
+	}
 }
 
 func (m *s3FormModel) startRenameInput() (tea.Model, tea.Cmd) {
@@ -852,9 +883,7 @@ func (m *s3FormModel) startRenameInput() (tea.Model, tea.Cmd) {
 		m.localOp = true
 		m.pendingLocalPath = f
 		m.mode = s3RenameInput
-		m.inputBuffer = filepath.Base(f)
-		m.inputPrompt = i18n.T("s3.rename_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("s3.rename_prompt"), filepath.Base(f), false, m.width-2)
 	}
 	if m.cwd == "" {
 		return m, m.setStatus(i18n.T("s3.rename_bucket_unsupported"))
@@ -866,19 +895,19 @@ func (m *s3FormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	m.localOp = false
 	m.selected = e
 	m.mode = s3RenameInput
-	m.inputBuffer = e.Name
-	m.inputPrompt = i18n.T("s3.rename_prompt")
-	return m, nil
+	return m, m.openLineInput(i18n.T("s3.rename_prompt"), e.Name, false, m.width-2)
 }
 
 func (m *s3FormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.Type {
 	case tea.KeyEnter:
-		newName := strings.Trim(strings.TrimSpace(m.inputBuffer), "/")
-		m.inputBuffer = ""
+		newName := strings.Trim(strings.TrimSpace(m.lineInput.Value()), "/")
+		m.closeLineInput()
 		m.mode = s3Browse
 		if newName == "" {
-			return m, nil
+			return m, cmd
 		}
 		if m.localOp {
 			p := m.pendingLocalPath
@@ -886,29 +915,29 @@ func (m *s3FormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.localOp = false
 			oldName := filepath.Base(p)
 			if oldName == newName {
-				return m, nil
+				return m, cmd
 			}
 			dest := filepath.Join(filepath.Dir(p), newName)
 			if err := os.Rename(p, dest); err != nil {
 				m.setStatus(fmt.Sprintf(i18n.T("s3.rename_failed"), err.Error()))
-				return m, nil
+				return m, cmd
 			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("s3.rename_success"), oldName, newName))
-			return m, nil
+			return m, cmd
 		}
 		if m.selected != nil {
 			oldName := m.selected.Name
 			isDir := m.selected.IsDir
 			m.selected = nil
 			if oldName == newName {
-				return m, nil
+				return m, cmd
 			}
 			m.loading = true
 			oldPath := path.Join(m.cwd, oldName)
 			newPath := path.Join(m.cwd, newName)
 			client := m.client
-			return m, func() tea.Msg {
+			return m, tea.Batch(cmd, func() tea.Msg {
 				ctx, cancel := s3ControlCtx()
 				defer cancel()
 				var err error
@@ -918,24 +947,18 @@ func (m *s3FormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					err = client.Rename(ctx, oldPath, newPath)
 				}
 				return s3RenameResultMsg{oldName: oldName, newName: newName, success: err == nil, err: err}
-			}
+			})
 		}
-		return m, nil
+		return m, cmd
 	case tea.KeyEsc:
+		m.closeLineInput()
 		m.mode = s3Browse
-		m.inputBuffer = ""
 		m.pendingLocalPath = ""
 		m.localOp = false
 		m.selected = nil
-		return m, nil
-	case tea.KeyBackspace:
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-	case tea.KeyRunes:
-		m.inputBuffer += string(msg.Runes)
+		return m, cmd
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m *s3FormModel) requestTransfer(job s3TransferJob) tea.Cmd {
@@ -1081,6 +1104,7 @@ func (m *s3FormModel) updateRemoteRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.table.SetRows(rows)
+	syncTableViewport(&m.table)
 }
 
 func (m *s3FormModel) updateLocalRows() {
@@ -1110,6 +1134,7 @@ func (m *s3FormModel) updateLocalRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.localTbl.SetRows(rows)
+	syncTableViewport(&m.localTbl)
 }
 
 func (m *s3FormModel) clampActiveCursor() {
@@ -1126,8 +1151,9 @@ func (m *s3FormModel) clampTableCursor(t *table.Model, count int) {
 	}
 	if t.Cursor() >= count {
 		t.SetCursor(count - 1)
+		syncTableViewport(t)
 	} else if t.Cursor() < 0 {
-		t.SetCursor(0)
+		resetTableCursor(t)
 	}
 }
 
@@ -1212,13 +1238,15 @@ func (m *s3FormModel) rebuildTables() {
 }
 
 func (m *s3FormModel) paneTableHeight() int {
-	overhead := 11
+	// The extras row is always reserved, even when no toast/input/loading
+	// line is showing: the old code only added it while an extra line was
+	// active, so the table grew/shrank by one row every time a toast
+	// appeared or expired. The expiry schedules no repaint, so the extra
+	// row popped in on the user's next keypress, looking like a rendering
+	// glitch (one more row, the last one of the page, after down+up).
+	overhead := 12
 	if m.height < 20 {
-		overhead = 9
-	}
-	if m.mode == s3MkdirInput || m.mode == s3RenameInput || m.mode == s3DownloadConfirm ||
-		m.statusActive() || m.transferring || m.refreshing {
-		overhead++
+		overhead = 10
 	}
 	h := m.height - overhead
 	if h < 3 {
@@ -1545,7 +1573,7 @@ func (m *s3FormModel) View() string {
 
 	if m.mode == s3MkdirInput || m.mode == s3RenameInput {
 		extras = append(extras, lipgloss.NewStyle().Foreground(lipgloss.Color(PrimaryColor)).Render(
-			fmt.Sprintf("  %s %s_", m.inputPrompt, m.inputBuffer)))
+			"  "+m.lineInput.View()))
 	}
 
 	var helpParts []string

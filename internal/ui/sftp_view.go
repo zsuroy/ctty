@@ -75,9 +75,11 @@ type sftpFormModel struct {
 	transferCancel context.CancelFunc // cancels the in-flight upload/download goroutine
 	queue          sftpTransferQueue
 
-	// For input modes
-	inputBuffer string
-	inputPrompt string
+	// Shared single-line input for mkdir/rename/password, backed by
+	// bubbles textinput (same component as the search bar). It owns the
+	// cursor, so left/right/Home/End/Delete/ctrl+w and friends work
+	// without hand-rolled editing code.
+	lineInput textinput.Model
 
 	// Local-target management: when true, the active mkdir/rename input
 	// or delete confirm operates on pendingLocalPath via os calls.
@@ -206,6 +208,7 @@ func NewSFTPFormWithLayout(styles Styles, width, height int, hostName, configFil
 	m.searchInput.Placeholder = i18n.T("sftp.search_placeholder")
 	m.searchInput.CharLimit = 50
 	m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+	m.lineInput = textinput.New()
 	return m
 }
 
@@ -445,20 +448,16 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sftpPasswordPromptMsg:
 		m.loading = false
 		m.mode = sftpPasswordInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("sftp.password_prompt", m.hostName)
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.password_prompt", m.hostName), "", true, formPageInnerWidth(m.width))
 
 	case sftpPassphrasePromptMsg:
 		m.loading = false
 		m.mode = sftpPassphraseInput
-		m.inputBuffer = ""
 		path := msg.path
 		if path == "" {
 			path = "private key"
 		}
-		m.inputPrompt = i18n.T("sftp.passphrase_prompt", path)
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.passphrase_prompt", path), "", true, formPageInnerWidth(m.width))
 
 	case sftpEntriesMsg:
 		m.loading = false
@@ -541,7 +540,7 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.inInput() {
 			m.mode = sftpBrowse
 			m.setFocusLocal(false)
-			m.inputBuffer = ""
+			m.lineInput.SetValue("")
 		}
 		return m, m.loadDirCmd(m.cwd)
 
@@ -553,7 +552,7 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.inInput() {
 			m.mode = sftpBrowse
 			m.setFocusLocal(false)
-			m.inputBuffer = ""
+			m.lineInput.SetValue("")
 		}
 		if msg.success {
 			m.setStatus(i18n.T("sftp.rename_success", msg.oldName, msg.newName))
@@ -566,6 +565,7 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+		m.updateLineInputWidth()
 		h := m.paneTableHeight()
 		m.remoteTbl.SetHeight(h)
 		m.localTbl.SetHeight(h)
@@ -698,9 +698,7 @@ func (m *sftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.localOp = m.focusLocal
 		m.mode = sftpMkdirInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("sftp.mkdir_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.mkdir_prompt"), "", false, m.width-2)
 	case "R":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -890,6 +888,42 @@ func (m *sftpFormModel) startDeleteConfirm() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openLineInput focuses the shared mkdir/rename/password input with the
+// given prompt and initial value. The cursor starts at the end, matching
+// the old prefilled-rename behaviour. containerWidth is the width of the
+// container the input line renders in (the browser pane, or the form
+// page for passwords).
+func (m *sftpFormModel) openLineInput(prompt, value string, echoPassword bool, containerWidth int) tea.Cmd {
+	m.lineInput.Prompt = prompt + " "
+	if echoPassword {
+		m.lineInput.EchoMode = textinput.EchoPassword
+	} else {
+		m.lineInput.EchoMode = textinput.EchoNormal
+	}
+	m.lineInput.Width = lineInputWidth(containerWidth, m.lineInput.Prompt)
+	m.lineInput.SetValue(value)
+	m.lineInput.CursorEnd()
+	return m.lineInput.Focus()
+}
+
+// closeLineInput blurs the shared input and clears its value.
+func (m *sftpFormModel) closeLineInput() {
+	m.lineInput.Blur()
+	m.lineInput.SetValue("")
+}
+
+// updateLineInputWidth re-fits the shared input after a resize. The
+// container differs by mode: the browser pane for mkdir/rename, the form
+// page for passwords.
+func (m *sftpFormModel) updateLineInputWidth() {
+	switch m.mode {
+	case sftpMkdirInput, sftpRenameInput:
+		m.lineInput.Width = lineInputWidth(m.width-2, m.lineInput.Prompt)
+	case sftpPasswordInput, sftpPassphraseInput:
+		m.lineInput.Width = lineInputWidth(formPageInnerWidth(m.width), m.lineInput.Prompt)
+	}
+}
+
 func (m *sftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	m.localOp = false
 	m.pendingLocalPath = ""
@@ -902,9 +936,7 @@ func (m *sftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 		m.localOp = true
 		m.pendingLocalPath = full
 		m.mode = sftpRenameInput
-		m.inputBuffer = filepath.Base(full)
-		m.inputPrompt = i18n.T("sftp.rename_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.rename_prompt"), filepath.Base(full), false, m.width-2)
 	}
 	e := m.selectedRemote()
 	if e == nil {
@@ -912,9 +944,7 @@ func (m *sftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	}
 	m.selectedEntry = e
 	m.mode = sftpRenameInput
-	m.inputBuffer = e.Name
-	m.inputPrompt = i18n.T("sftp.rename_prompt")
-	return m, nil
+	return m, m.openLineInput(i18n.T("sftp.rename_prompt"), e.Name, false, m.width-2)
 }
 
 func (m *sftpFormModel) remoteUp() tea.Cmd {
@@ -1103,6 +1133,7 @@ func (m *sftpFormModel) updateRemoteRows() {
 		rows = append(rows, table.Row{name, kind, formatSize(e.Size)})
 	}
 	m.remoteTbl.SetRows(rows)
+	syncTableViewport(&m.remoteTbl)
 }
 
 func (m *sftpFormModel) updateLocalRows() {
@@ -1138,6 +1169,7 @@ func (m *sftpFormModel) updateLocalRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.localTbl.SetRows(rows)
+	syncTableViewport(&m.localTbl)
 }
 
 // findEntry finds an entry by name (stripping the emoji prefix)
@@ -1199,7 +1231,7 @@ func (m *sftpFormModel) clampTableCursor(tbl *table.Model, count int) {
 	if count == 0 || (tbl.Cursor() >= 0 && tbl.Cursor() < count) {
 		return
 	}
-	tbl.SetCursor(0)
+	resetTableCursor(tbl)
 }
 
 func (m *sftpFormModel) clampActiveCursor() {
@@ -1243,13 +1275,16 @@ func (m *sftpFormModel) paneTableHeight() int {
 	// never exceed the terminal height: on overflow the alt-screen scrolls
 	// and the diff renderer never rewrites the unchanged header, losing it
 	// permanently.
-	overhead := 11
+	//
+	// The extras row is always reserved, even when no toast/input/loading
+	// line is showing: the old code only added it while an extra line was
+	// active, so the table grew/shrank by one row every time a toast
+	// appeared or expired. The expiry schedules no repaint, so the extra
+	// row popped in on the user's next keypress, looking like a rendering
+	// glitch (one more row, the last one of the page, after down+up).
+	overhead := 12
 	if m.height < 20 {
-		overhead = 9
-	}
-	if m.mode == sftpMkdirInput || m.mode == sftpRenameInput ||
-		m.mode == sftpDownloadConfirm || m.loading || m.statusActive() {
-		overhead++
+		overhead = 10
 	}
 	h := m.height - overhead
 	if h < 3 {
@@ -1363,21 +1398,23 @@ func (m *sftpFormModel) focusLabel(local bool) string {
 }
 
 func (m *sftpFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	key := msg.String()
 
 	switch key {
 	case "esc":
-		m.inputBuffer = ""
+		m.closeLineInput()
 		m.mode = sftpBrowse
 		if m.localOp {
 			m.mode = sftpLocalBrowse
 		}
 		m.localOp = false
-		return m, nil
+		return m, cmd
 
 	case "enter":
-		dirName := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		dirName := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		upload := m.localOp
 		m.localOp = false
 		if dirName == "" {
@@ -1385,7 +1422,7 @@ func (m *sftpFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if upload {
 				m.mode = sftpLocalBrowse
 			}
-			return m, nil
+			return m, cmd
 		}
 		if upload {
 			m.mode = sftpLocalBrowse
@@ -1397,50 +1434,20 @@ func (m *sftpFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.refreshLocal()
 			m.updateLocalRows()
 			m.clampActiveCursor()
-			return m, nil
+			return m, cmd
 		}
 		m.mode = sftpBrowse
-		return m, m.mkdirCmd(path.Join(m.cwd, dirName))
-
-	case "backspace":
-		m.inputBuffer = popInputRune(m.inputBuffer)
-		return m, nil
-
-	default:
-		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
-		return m, nil
+		return m, tea.Batch(cmd, m.mkdirCmd(path.Join(m.cwd, dirName)))
 	}
-}
-
-// popInputRune removes one Unicode code point, never a byte, so a multibyte
-// character is not left half-cut (which broke CJK passwords).
-func popInputRune(s string) string {
-	r := []rune(s)
-	if len(r) == 0 {
-		return s
-	}
-	return string(r[:len(r)-1])
-}
-
-// appendInputRunes accepts the whole rune sequence of a key event. A paste
-// from an IME can deliver several characters at once; accepting only a
-// single rune silently dropped the rest.
-func appendInputRunes(s string, msg tea.KeyMsg) string {
-	if msg.Type != tea.KeyRunes || len(msg.Runes) == 0 {
-		return s
-	}
-	for _, r := range msg.Runes {
-		if r >= 32 && r != 127 { // printable, including non-ASCII
-			s += string(r)
-		}
-	}
-	return s
+	return m, cmd
 }
 
 func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc":
-		m.inputBuffer = ""
+		m.closeLineInput()
 		m.mode = sftpBrowse
 		if m.localOp {
 			m.mode = sftpLocalBrowse
@@ -1448,11 +1455,11 @@ func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.localOp = false
 		m.pendingLocalPath = ""
 		m.selectedEntry = nil
-		return m, nil
+		return m, cmd
 
 	case "enter":
-		newName := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		newName := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		upload := m.localOp
 		m.localOp = false
 		oldLocal := m.pendingLocalPath
@@ -1460,7 +1467,7 @@ func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if upload {
 			m.mode = sftpLocalBrowse
 			if newName == "" || oldLocal == "" || newName == filepath.Base(oldLocal) {
-				return m, nil
+				return m, cmd
 			}
 			if err := os.Rename(oldLocal, filepath.Join(filepath.Dir(oldLocal), newName)); err != nil {
 				m.setStatus(i18n.T("sftp.rename_failed", err))
@@ -1470,26 +1477,19 @@ func (m *sftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.refreshLocal()
 			m.updateLocalRows()
 			m.clampActiveCursor()
-			return m, nil
+			return m, cmd
 		}
 		m.mode = sftpBrowse
 		if newName == "" || m.selectedEntry == nil || newName == m.selectedEntry.Name {
 			m.selectedEntry = nil
-			return m, nil
+			return m, cmd
 		}
 		oldName := m.selectedEntry.Name
 		m.selectedEntry = nil
 		m.loading = true
-		return m, m.renameCmd(oldName, path.Join(m.cwd, oldName), path.Join(m.cwd, newName))
-
-	case "backspace":
-		m.inputBuffer = popInputRune(m.inputBuffer)
-		return m, nil
-
-	default:
-		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
-		return m, nil
+		return m, tea.Batch(cmd, m.renameCmd(oldName, path.Join(m.cwd, oldName), path.Join(m.cwd, newName)))
 	}
+	return m, cmd
 }
 
 func (m *sftpFormModel) connectErrorMsg(err error) tea.Msg {
@@ -1519,23 +1519,26 @@ func (m *sftpFormModel) connectErrorMsg(err error) tea.Msg {
 }
 
 func (m *sftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	key := msg.String()
 
 	switch key {
 	case "esc":
-		return m, func() tea.Msg { return sftpDoneMsg{} }
+		m.closeLineInput()
+		return m, tea.Batch(cmd, func() tea.Msg { return sftpDoneMsg{} })
 
 	case "enter":
-		secret := m.inputBuffer
+		secret := m.lineInput.Value()
 		askPassphrase := m.mode == sftpPassphraseInput
 		if !askPassphrase {
 			m.password = secret
 		}
-		m.inputBuffer = ""
+		m.closeLineInput()
 		m.loading = true
 		m.mode = sftpBrowse
 		ctx, cancel := m.newConnectCtx()
-		return m, func() tea.Msg {
+		return m, tea.Batch(cmd, func() tea.Msg {
 			defer cancel()
 			var (
 				client *sftpconfig.SFTPClient
@@ -1547,16 +1550,9 @@ func (m *sftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 				client, err = sftpconfig.ConnectWithPassword(ctx, m.hostName, m.configFile, secret)
 			}
 			return m.finishConnect(ctx, client, err)
-		}
-
-	case "backspace":
-		m.inputBuffer = popInputRune(m.inputBuffer)
-		return m, nil
-
-	default:
-		m.inputBuffer = appendInputRunes(m.inputBuffer, msg)
-		return m, nil
+		})
 	}
+	return m, cmd
 }
 
 func (m *sftpFormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1673,9 +1669,7 @@ func (m *sftpFormModel) View() string {
 			help = i18n.T("sftp.passphrase_help")
 		}
 		body := m.styles.FormTitle.Render(" "+title+" ") + "\n\n" +
-			fmt.Sprintf("  %s\n", m.inputPrompt) +
-			fmt.Sprintf("  %s_\n", strings.Repeat("*", len(m.inputBuffer))) +
-			"\n" +
+			"  " + m.lineInput.View() + "\n\n" +
 			m.styles.HelpText.Render(help)
 		return renderFormPage(m.styles, m.width, body)
 	}
@@ -1902,7 +1896,7 @@ func (m *sftpFormModel) renderInfoView() string {
 
 func (m *sftpFormModel) renderInputLine() string {
 	inputStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(PrimaryColor))
-	return inputStyle.Render(fmt.Sprintf("  %s %s_", m.inputPrompt, m.inputBuffer))
+	return inputStyle.Render("  " + m.lineInput.View())
 }
 
 // renderDownloadConfirm builds the centered download confirmation card.

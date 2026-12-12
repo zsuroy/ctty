@@ -66,8 +66,11 @@ type webdavFormModel struct {
 	transferCancel context.CancelFunc
 	queue          webdavTransferQueue
 
-	inputBuffer  string
-	inputPrompt  string
+	// Shared single-line input for mkdir/rename/password, backed by
+	// bubbles textinput (same component as the search bar). It owns the
+	// cursor, so left/right/Home/End/Delete/ctrl+w and friends work
+	// without hand-rolled editing code.
+	lineInput    textinput.Model
 	selected     *webdavclient.RemoteEntry
 	statusMsg    string
 	statusExpiry time.Time
@@ -185,6 +188,7 @@ func NewWebDAVFormWithLayout(styles Styles, width, height int, siteName string, 
 	m.searchInput.Placeholder = i18n.T("search.placeholder")
 	m.searchInput.CharLimit = 50
 	m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+	m.lineInput = textinput.New()
 	return m
 }
 
@@ -236,9 +240,7 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case webdavPasswordPromptMsg:
 		m.loading = false
 		m.mode = webdavPasswordInput
-		m.inputBuffer = ""
-		m.inputPrompt = fmt.Sprintf(i18n.T("webdav.password_prompt"), m.siteName)
-		return m, nil
+		return m, m.openLineInput(fmt.Sprintf(i18n.T("webdav.password_prompt"), m.siteName), "", true, formPageInnerWidth(m.width))
 
 	case webdavEntriesMsg:
 		m.loading = false
@@ -287,7 +289,7 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.mkdir_failed"), msg.err.Error()))
 		}
 		m.mode = webdavBrowse
-		m.inputBuffer = ""
+		m.lineInput.SetValue("")
 		return m, m.loadDirCmd(m.cwd)
 
 	case webdavDeleteResultMsg:
@@ -310,7 +312,7 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_failed"), msg.err.Error()))
 		}
 		m.mode = webdavBrowse
-		m.inputBuffer = ""
+		m.lineInput.SetValue("")
 		return m, m.loadDirCmd(m.cwd)
 
 	case webdavStatusExpiredMsg:
@@ -324,6 +326,7 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.styles = NewStyles(m.width)
 		m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+		m.updateLineInputWidth()
 		h := m.paneTableHeight()
 		m.remoteTbl.SetHeight(h)
 		m.localTbl.SetHeight(h)
@@ -438,9 +441,7 @@ func (m *webdavFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		}
 		m.localOp = m.focusLocal
 		m.mode = webdavMkdirInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("webdav.mkdir_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("webdav.mkdir_prompt"), "", false, m.width-2)
 
 	case "R":
 		if m.transferring {
@@ -672,6 +673,40 @@ func (m *webdavFormModel) startDeleteConfirm() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openLineInput focuses the shared mkdir/rename/password input with the
+// given prompt and initial value. The cursor starts at the end, matching
+// the old prefilled-rename behaviour. containerWidth is the width of the
+// container the input line renders in (the browser pane, or the form
+// page for passwords).
+func (m *webdavFormModel) openLineInput(prompt, value string, echoPassword bool, containerWidth int) tea.Cmd {
+	m.lineInput.Prompt = prompt + " "
+	if echoPassword {
+		m.lineInput.EchoMode = textinput.EchoPassword
+	} else {
+		m.lineInput.EchoMode = textinput.EchoNormal
+	}
+	m.lineInput.Width = lineInputWidth(containerWidth, m.lineInput.Prompt)
+	m.lineInput.SetValue(value)
+	m.lineInput.CursorEnd()
+	return m.lineInput.Focus()
+}
+
+// closeLineInput blurs the shared input and clears its value.
+func (m *webdavFormModel) closeLineInput() {
+	m.lineInput.Blur()
+	m.lineInput.SetValue("")
+}
+
+// updateLineInputWidth re-fits the shared input after a resize.
+func (m *webdavFormModel) updateLineInputWidth() {
+	switch m.mode {
+	case webdavMkdirInput, webdavRenameInput:
+		m.lineInput.Width = lineInputWidth(m.width-2, m.lineInput.Prompt)
+	case webdavPasswordInput:
+		m.lineInput.Width = lineInputWidth(formPageInnerWidth(m.width), m.lineInput.Prompt)
+	}
+}
+
 func (m *webdavFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	if m.focusLocal {
 		f := m.selectedLocal()
@@ -681,9 +716,7 @@ func (m *webdavFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 		m.localOp = true
 		m.pendingLocalPath = f
 		m.mode = webdavRenameInput
-		m.inputBuffer = filepath.Base(f)
-		m.inputPrompt = i18n.T("webdav.rename_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("webdav.rename_prompt"), filepath.Base(f), false, m.width-2)
 	}
 	e := m.selectedRemote()
 	if e == nil {
@@ -692,9 +725,7 @@ func (m *webdavFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	m.localOp = false
 	m.selected = e
 	m.mode = webdavRenameInput
-	m.inputBuffer = e.Name
-	m.inputPrompt = i18n.T("webdav.rename_prompt")
-	return m, nil
+	return m, m.openLineInput(i18n.T("webdav.rename_prompt"), e.Name, false, m.width-2)
 }
 
 func (m *webdavFormModel) handleShowInfo() (tea.Model, tea.Cmd) {
@@ -788,73 +819,68 @@ func (m *webdavFormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cm
 }
 
 func (m *webdavFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.Type {
 	case tea.KeyEnter:
-		pw := m.inputBuffer
+		pw := m.lineInput.Value()
 		m.password = pw
-		m.inputBuffer = ""
+		m.closeLineInput()
 		m.loading = true
 		m.mode = webdavBrowse
-		return m, m.connectCmd(pw)
+		return m, tea.Batch(cmd, m.connectCmd(pw))
 	case tea.KeyEsc:
-		return m, func() tea.Msg { return webdavDoneMsg{} }
-	case tea.KeyBackspace:
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-	case tea.KeyRunes:
-		m.inputBuffer += string(msg.Runes)
+		m.closeLineInput()
+		return m, tea.Batch(cmd, func() tea.Msg { return webdavDoneMsg{} })
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m *webdavFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.Type {
 	case tea.KeyEnter:
-		name := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		name := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = webdavBrowse
 		if name == "" {
-			return m, nil
+			return m, cmd
 		}
 		if m.localOp {
 			m.localOp = false
 			if err := os.MkdirAll(filepath.Join(m.localCwd, name), 0755); err != nil {
-				return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.mkdir_failed"), err))
+				return m, tea.Batch(cmd, m.setStatus(fmt.Sprintf(i18n.T("webdav.mkdir_failed"), err)))
 			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.dir_created"), name))
-			return m, nil
+			return m, cmd
 		}
 		m.loading = true
 		remPath := path.Join(m.cwd, name)
-		return m, func() tea.Msg {
+		return m, tea.Batch(cmd, func() tea.Msg {
 			err := m.client.Mkdir(remPath)
 			return webdavMkdirResultMsg{name: name, success: err == nil, err: err}
-		}
+		})
 	case tea.KeyEsc:
+		m.closeLineInput()
 		m.mode = webdavBrowse
-		m.inputBuffer = ""
 		m.localOp = false
-		return m, nil
-	case tea.KeyBackspace:
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-	case tea.KeyRunes:
-		m.inputBuffer += string(msg.Runes)
+		return m, cmd
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m *webdavFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.Type {
 	case tea.KeyEnter:
-		newName := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		newName := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = webdavBrowse
 		if newName == "" {
-			return m, nil
+			return m, cmd
 		}
 		if m.localOp {
 			p := m.pendingLocalPath
@@ -862,11 +888,11 @@ func (m *webdavFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			m.localOp = false
 			dest := filepath.Join(filepath.Dir(p), newName)
 			if err := os.Rename(p, dest); err != nil {
-				return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_failed"), err))
+				return m, tea.Batch(cmd, m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_failed"), err)))
 			}
 			m.refreshLocal()
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.rename_success"), filepath.Base(p), newName))
-			return m, nil
+			return m, cmd
 		}
 		if m.selected != nil {
 			oldName := m.selected.Name
@@ -874,26 +900,20 @@ func (m *webdavFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			m.loading = true
 			oldPath := path.Join(m.cwd, oldName)
 			newPath := path.Join(m.cwd, newName)
-			return m, func() tea.Msg {
+			return m, tea.Batch(cmd, func() tea.Msg {
 				err := m.client.Rename(oldPath, newPath)
 				return webdavRenameResultMsg{oldName: oldName, newName: newName, success: err == nil, err: err}
-			}
+			})
 		}
-		return m, nil
+		return m, cmd
 	case tea.KeyEsc:
+		m.closeLineInput()
 		m.mode = webdavBrowse
-		m.inputBuffer = ""
 		m.pendingLocalPath = ""
 		m.localOp = false
-		return m, nil
-	case tea.KeyBackspace:
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-	case tea.KeyRunes:
-		m.inputBuffer += string(msg.Runes)
+		return m, cmd
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m *webdavFormModel) requestTransfer(job webdavTransferJob) tea.Cmd {
@@ -1050,6 +1070,7 @@ func (m *webdavFormModel) updateRemoteRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.remoteTbl.SetRows(rows)
+	syncTableViewport(&m.remoteTbl)
 }
 
 func (m *webdavFormModel) updateLocalRows() {
@@ -1079,6 +1100,7 @@ func (m *webdavFormModel) updateLocalRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.localTbl.SetRows(rows)
+	syncTableViewport(&m.localTbl)
 }
 
 func (m *webdavFormModel) clampActiveCursor() {
@@ -1095,8 +1117,9 @@ func (m *webdavFormModel) clampTableCursor(t *table.Model, count int) {
 	}
 	if t.Cursor() >= count {
 		t.SetCursor(count - 1)
+		syncTableViewport(t)
 	} else if t.Cursor() < 0 {
-		t.SetCursor(0)
+		resetTableCursor(t)
 	}
 }
 
@@ -1165,17 +1188,20 @@ func (m *webdavFormModel) filteredLocal() []string {
 
 func (m *webdavFormModel) paneTableHeight() int {
 	// Frame budget: header(1) + paths(2) + search(3) + table box(h+2) +
-	// help(3 tall, 1 compact) + status/extras row(1 when a toast is up or
-	// an mkdir/rename input is open). The frame must never exceed the
-	// terminal height: on overflow the alt-screen scrolls and the diff
-	// renderer never rewrites the unchanged header, losing it permanently.
-	overhead := 11
+	// help(3 tall, 1 compact) + status/extras row(1). The frame must never
+	// exceed the terminal height: on overflow the alt-screen scrolls and
+	// the diff renderer never rewrites the unchanged header, losing it
+	// permanently.
+	//
+	// The extras row is always reserved, even when no toast/input/loading
+	// line is showing: the old code only added it while an extra line was
+	// active, so the table grew/shrank by one row every time a toast
+	// appeared or expired. The expiry schedules no repaint, so the extra
+	// row popped in on the user's next keypress, looking like a rendering
+	// glitch (one more row, the last one of the page, after down+up).
+	overhead := 12
 	if m.height < 20 {
-		overhead = 9
-	}
-	if m.mode == webdavMkdirInput || m.mode == webdavRenameInput ||
-		m.mode == webdavDownloadConfirm || m.statusActive() || m.transferring || m.refreshing {
-		overhead++
+		overhead = 10
 	}
 	h := m.height - overhead
 	if h < 3 {
@@ -1427,9 +1453,8 @@ func (m *webdavFormModel) View() string {
 		inner := formPageInnerWidth(m.width)
 		body := lipgloss.NewStyle().Width(inner).Render(
 			m.styles.FormTitle.Render(" WebDAV — Password ") + "\n\n" +
-				fmt.Sprintf("  %s\n", m.inputPrompt) +
-				fmt.Sprintf("  %s_\n", strings.Repeat("*", len(m.inputBuffer))) +
-				"\n" + m.styles.HelpText.Render("  "+i18n.T("webdav.help_password")) +
+				"  " + m.lineInput.View() + "\n\n" +
+				m.styles.HelpText.Render("  "+i18n.T("webdav.help_password")) +
 				"\n" + m.styles.HelpText.Render("  "+i18n.T("webdav.cred_hint")))
 		return renderFormPage(m.styles, m.width, body)
 	}
@@ -1504,7 +1529,7 @@ func (m *webdavFormModel) View() string {
 
 	if m.mode == webdavMkdirInput || m.mode == webdavRenameInput {
 		extras = append(extras, lipgloss.NewStyle().Foreground(lipgloss.Color(PrimaryColor)).Render(
-			fmt.Sprintf("  %s %s_", m.inputPrompt, m.inputBuffer)))
+			"  "+m.lineInput.View()))
 	}
 
 	var helpParts []string

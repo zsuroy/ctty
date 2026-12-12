@@ -653,12 +653,12 @@ func TestS3BrowserRenameFlow(t *testing.T) {
 	if fm.mode != s3RenameInput {
 		t.Fatalf("expected s3RenameInput mode, got %v", fm.mode)
 	}
-	if fm.inputBuffer != "report.pdf" {
-		t.Fatalf("expected inputBuffer 'report.pdf', got %q", fm.inputBuffer)
+	if fm.lineInput.Value() != "report.pdf" {
+		t.Fatalf("expected input 'report.pdf', got %q", fm.lineInput.Value())
 	}
 
 	// Type new name and press enter
-	fm.inputBuffer = "report_v2.pdf"
+	fm.lineInput.SetValue("report_v2.pdf")
 	updated, cmd := fm.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	fm = updated.(*s3FormModel)
 	if !fm.loading {
@@ -697,11 +697,11 @@ func TestS3BrowserRenameFlow(t *testing.T) {
 	if fm.mode != s3RenameInput || !fm.localOp {
 		t.Fatalf("expected s3RenameInput with localOp=true, got mode=%v localOp=%v", fm.mode, fm.localOp)
 	}
-	if fm.inputBuffer != "local_doc.txt" {
-		t.Fatalf("inputBuffer = %q, want local_doc.txt", fm.inputBuffer)
+	if fm.lineInput.Value() != "local_doc.txt" {
+		t.Fatalf("input = %q, want local_doc.txt", fm.lineInput.Value())
 	}
 
-	fm.inputBuffer = "local_doc_renamed.txt"
+	fm.lineInput.SetValue("local_doc_renamed.txt")
 	updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	fm = updated.(*s3FormModel)
 	if fm.mode != s3Browse {

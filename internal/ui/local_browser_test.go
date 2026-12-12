@@ -83,8 +83,8 @@ func TestLocalBrowserMkdirDeleteRename(t *testing.T) {
 	}
 	updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
 	fm = updated.(*localBrowserModel)
-	if fm.mode != localRenameInput || fm.inputBuffer != "a.bin" {
-		t.Fatalf("mode = %v input = %q, want rename prefilled", fm.mode, fm.inputBuffer)
+	if fm.mode != localRenameInput || fm.lineInput.Value() != "a.bin" {
+		t.Fatalf("mode = %v input = %q, want rename prefilled", fm.mode, fm.lineInput.Value())
 	}
 	for range len("a.bin") {
 		updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyBackspace})
@@ -256,7 +256,9 @@ func TestLocalBrowserInputVisibleOverStatus(t *testing.T) {
 	if fm.mode != localMkdirInput {
 		t.Fatalf("mode = %v, want mkdir input", fm.mode)
 	}
-	if view := fm.View(); !strings.Contains(view, fm.inputPrompt) {
+	// The prompt's trailing space is trimmed by the canvas pass, so match
+	// the text itself.
+	if view := fm.View(); !strings.Contains(view, strings.TrimSpace(fm.lineInput.Prompt)) {
 		t.Fatal("input line must render on top of active status")
 	}
 }

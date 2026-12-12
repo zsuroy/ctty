@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/zsuroy/ctty/internal/connectivity"
@@ -34,6 +35,21 @@ func searchInputWidth(terminalWidth int, prompt string) int {
 	w := terminalWidth - promptWidth - overhead
 	if w < 5 {
 		w = 5
+	}
+	return w
+}
+
+// lineInputWidth returns the textinput Width for the mkdir/rename/password
+// line in the file browsers: the line is "  " + prompt + value, rendered
+// inside a container of containerWidth columns. textinput.View() always
+// renders Width+1 display columns (the +1 is the cursor char), so the
+// two leading spaces, the prompt and the cursor all come out of the
+// budget. The prompt passed here must already include its trailing
+// space, as the line renders it.
+func lineInputWidth(containerWidth int, prompt string) int {
+	w := containerWidth - ansi.StringWidth(prompt) - 3
+	if w < 5 {
+		return 5
 	}
 	return w
 }
@@ -182,4 +198,40 @@ func renderStatusToast(msg string) string {
 		Bold(true)
 
 	return statusStyle.Render(fmt.Sprintf(" %s %s", icon, msg))
+}
+
+// resetTableCursor moves a bubbles table's cursor to the first row.
+//
+// table.SetCursor only re-renders the rows; it never touches the
+// viewport's YOffset. After the row list is replaced with a shorter one,
+// the offset left over from scrolling the old list (YOffset >= 1) hides
+// the first row even though the cursor is back at 0, until the user moves
+// the cursor. GotoTop goes through MoveUp, which resets the offset.
+func resetTableCursor(tbl *table.Model) {
+	if len(tbl.Rows()) == 0 {
+		return
+	}
+	tbl.GotoTop()
+}
+
+// syncTableViewport repairs a stale viewport offset after the rows of a
+// bubbles table are replaced without moving the cursor. SetRows re-renders
+// the content but never touches viewport.YOffset, so when the list shrinks
+// while the cursor is still within the first page, the offset left over
+// from scrolling hides the first row. Replaying the cursor movement from
+// the top rebuilds the offset the same way interactive movement would.
+// When the cursor is below the first page the top row is legitimately out
+// of view, so the offset is left alone.
+func syncTableViewport(tbl *table.Model) {
+	if len(tbl.Rows()) == 0 {
+		return
+	}
+	cur := tbl.Cursor()
+	if cur < 0 || cur >= tbl.Height() {
+		return
+	}
+	tbl.GotoTop()
+	for i := 0; i < cur; i++ {
+		tbl.MoveDown(1)
+	}
 }
