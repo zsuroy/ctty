@@ -195,15 +195,15 @@ type serialMonitorModel struct {
 	helpExpanded bool
 }
 
-// serialConnectMode decides which UI a device opens in. The order mirrors
+// serialConnectMode decides which UI a device opens in. It delegates to
 // serialconfig.ResolveMode — CLI override, device mode, global setting,
-// built-in per-entry default — so the TUI and the CLI can never disagree.
+// built-in default — so the TUI and the CLI can never disagree.
 func (m Model) serialConnectMode(dev serialconfig.SerialDevice) string {
 	global := ""
 	if m.appConfig != nil {
 		global = config.NormalizeSerialStartMode(m.appConfig.SerialStartMode)
 	}
-	return serialconfig.ResolveMode(m.serialForceMode, dev.Mode, global, m.serialOnly)
+	return serialconfig.ResolveMode(m.serialForceMode, dev.Mode, global)
 }
 
 func newSerialMonitor(styles Styles, width, height int, dev serialconfig.SerialDevice) *serialMonitorModel {

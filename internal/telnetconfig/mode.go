@@ -28,11 +28,11 @@ func NormalizeMode(mode string) string {
 }
 
 // ResolveMode decides how a connection opens. Precedence: an explicit
-// override (CLI flag) wins, then the device's own mode, then the global
-// setting, and finally the built-in default — raw for standalone
-// 'ctty telnet' launches (scriptable, no chrome) and the assistant
-// monitor when opened from the main TUI.
-func ResolveMode(override, deviceMode, globalMode string, standalone bool) string {
+// override (CLI flag) wins, then the host's own mode, then the global
+// setting, and finally the built-in default — the assistant monitor.
+// There is one default for everyone: 'ctty telnet' and the main TUI open
+// the same view. An explicit --raw (or a raw host/global mode) opts out.
+func ResolveMode(override, deviceMode, globalMode string) string {
 	if m := NormalizeMode(override); m != ModeInherit {
 		return m
 	}
@@ -43,9 +43,6 @@ func ResolveMode(override, deviceMode, globalMode string, standalone bool) strin
 	case ModeAssistant:
 		return ModeAssistant
 	case ModeRaw:
-		return ModeRaw
-	}
-	if standalone {
 		return ModeRaw
 	}
 	return ModeAssistant

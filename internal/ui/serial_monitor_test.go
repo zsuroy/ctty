@@ -435,10 +435,6 @@ func TestSerialConnectModeResolution(t *testing.T) {
 	if got := m.serialConnectMode(dev); got != serialconfig.ModeAssistant {
 		t.Fatalf("TUI default = %q, want assistant", got)
 	}
-	m.serialOnly = true
-	if got := m.serialConnectMode(dev); got != serialconfig.ModeRaw {
-		t.Fatalf("standalone default = %q, want raw", got)
-	}
 	m.appConfig = &config.AppConfig{SerialStartMode: config.SerialStartAssistant}
 	if got := m.serialConnectMode(dev); got != serialconfig.ModeAssistant {
 		t.Fatalf("global assistant = %q, want assistant", got)

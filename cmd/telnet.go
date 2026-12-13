@@ -53,8 +53,7 @@ Direct connect resolves a saved device name first and otherwise treats the
 argument as an address (host[:port], bracketed IPv6 supported), using --port
 when given. --raw keeps the plain terminal passthrough (Ctrl-] disconnects);
 --monitor opens the assistant monitor. Without a flag the saved device mode
-wins, then the "Telnet connect mode" setting, then the standalone default
-(raw).
+wins, then the "Telnet connect mode" setting, then the default (assistant).
 
 Press Ctrl-] during a raw session to disconnect; the assistant closes with
 Esc.`,
@@ -114,8 +113,9 @@ Esc.`,
 
 // runTelnetDirect resolves the target — saved device name first, then a
 // host[:port] address — and opens it in the resolved mode. --raw/--monitor
-// override the saved device's mode and the global setting; a standalone CLI
-// connect defaults to raw so scripts keep the classic passthrough.
+// override the saved device's mode and the global setting; with neither set
+// the resolved default (assistant) applies, matching the main TUI. Scripts
+// that need the classic passthrough pass --raw explicitly.
 func runTelnetDirect(cmd *cobra.Command, target string) {
 	if telnetRaw && telnetMonitor {
 		fmt.Fprintf(os.Stderr, "Error: --raw and --monitor are mutually exclusive\n")
@@ -146,12 +146,15 @@ func runTelnetDirect(cmd *cobra.Command, target string) {
 		globalMode = cfg.TelnetStartMode
 	}
 
-	mode := telnetconfig.ResolveMode(override, dev.Mode, globalMode, true)
+	mode := telnetconfig.ResolveMode(override, dev.Mode, globalMode)
 	if mode == telnetconfig.ModeRaw {
 		connectTelnetDevice(cmd, dev)
 		return
 	}
-	if err := ui.RunTelnetConnect(dev, override, AppVersion, noUpdateCheck); err != nil {
+	// Hand the UI the mode resolved above rather than the bare flag, so the
+	// CLI's decision stays authoritative instead of being recomputed from
+	// freshly loaded settings inside the model. Serial already does this.
+	if err := ui.RunTelnetConnect(dev, mode, AppVersion, noUpdateCheck); err != nil {
 		log.Fatalf("Error running telnet assistant: %v", err)
 	}
 	fmt.Println()

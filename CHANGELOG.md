@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **❓ The help page advertises the assistant keys** — the serial and telnet entries were a single "F12 in monitor: full key map" line, which gave new users no reason to open v1.4.0's flagship assistants. They now name the quick-command key (`F9`) and the key map (`F12`), and telnet also points at its raw passthrough (`F8`).
+- **🔌 `ctty serial` / `ctty telnet` open the assistant by default** — the CLI used to fall back to raw passthrough for a standalone launch while the TUI opened the monitor, so the same saved device landed in two different UIs depending on how it was started. The default is now the assistant everywhere; a device or global `raw` choice and `--raw` still select the passthrough, and `ResolveMode` no longer takes the now-meaningless `standalone` argument.
 
 ## [1.4.3] - 2026-12-02
 

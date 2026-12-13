@@ -343,8 +343,8 @@ func RunTelnetMode(currentVersion string, noUpdateCheck bool) error {
 }
 
 // RunTelnetConnect dials a telnet host straight into the assistant monitor.
-// mode is the CLI's --raw/--monitor override (” resolves through the normal
-// precedence: this entry point is standalone, so no override means raw).
+// mode is the fully resolved connect mode from the CLI (assistant/raw); the
+// UI honours it as the force mode so CLI and TUI resolve identically.
 func RunTelnetConnect(host telnetconfig.TelnetHost, mode, currentVersion string, noUpdateCheck bool) error {
 	calibrateTerminalGlyphs()
 	m := NewModel(nil, "", false, currentVersion, noUpdateCheck)
