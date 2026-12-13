@@ -463,6 +463,10 @@ func (m *settingsFormModel) View() string {
 					titleKey = i18n.T("settings.ftp_layout_label")
 				case "sftp":
 					titleKey = i18n.T("settings.sftp_layout_label")
+				case "webdav":
+					titleKey = i18n.T("settings.webdav_layout_label")
+				case "s3":
+					titleKey = i18n.T("settings.s3_layout_label")
 				case "serial_mode":
 					titleKey = i18n.T("settings.serial_mode_label")
 				case "telnet_mode":

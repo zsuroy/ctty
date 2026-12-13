@@ -261,6 +261,50 @@ func TestSettingsFormNavigation(t *testing.T) {
 	}
 }
 
+// TestSettingsFormAutoScrollCoversAllFields guards against a focused field
+// being invisible on a short terminal. Every navigable field must have a
+// title-key mapping so View() scrolls the viewport to keep it in sight; a
+// missing case silently pins the viewport and makes the field look empty.
+func TestSettingsFormAutoScrollCoversAllFields(t *testing.T) {
+	i18n.Init(i18n.LangEN)
+	defer i18n.Init(i18n.LangEN)
+
+	// A short height forces the form into its scrolling viewport.
+	f := NewSettingsForm(NewStyles(80), 80, 16, &config.AppConfig{})
+	f.Init()
+
+	labels := map[string]string{
+		"lang":        "settings.lang_label",
+		"theme":       "settings.theme_label",
+		"update":      "settings.update_label",
+		"esc":         "settings.esc_quit_label",
+		"quiet":       "settings.quiet_label",
+		"ftp":         "settings.ftp_layout_label",
+		"sftp":        "settings.sftp_layout_label",
+		"webdav":      "settings.webdav_layout_label",
+		"s3":          "settings.s3_layout_label",
+		"serial_mode": "settings.serial_mode_label",
+		"telnet_mode": "settings.telnet_mode_label",
+		"save":        "settings.save_prompt",
+	}
+
+	order := []string{"lang", "theme", "update", "esc", "quiet", "ftp", "sftp", "webdav", "s3", "serial_mode", "telnet_mode", "save"}
+
+	// Walk every field and confirm the rendered viewport contains the label
+	// of whichever field currently has focus. This fails on the fields whose
+	// title-key mapping is missing (previously webdav and s3).
+	for _, want := range order {
+		for f.form.GetFocusedField().GetKey() != want {
+			f.Update(tea.KeyMsg{Type: tea.KeyTab})
+		}
+		view := f.View()
+		label := i18n.T(labels[want])
+		if !strings.Contains(view, label) {
+			t.Errorf("focused field %q is not visible after scroll; missing label %q.\nview:\n%s", want, label, view)
+		}
+	}
+}
+
 func TestSettingsFormHeaderAlwaysVisible(t *testing.T) {
 	headerText := i18n.T("settings.title")
 
