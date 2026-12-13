@@ -99,8 +99,8 @@ func TestSFTPRenameFlow(t *testing.T) {
 	if fm.mode != sftpRenameInput {
 		t.Fatalf("mode = %v, want rename input", fm.mode)
 	}
-	if fm.inputBuffer != "a.bin" {
-		t.Fatalf("inputBuffer = %q, want prefilled a.bin", fm.inputBuffer)
+	if fm.lineInput.Value() != "a.bin" {
+		t.Fatalf("input = %q, want prefilled a.bin", fm.lineInput.Value())
 	}
 	for range len("a.bin") {
 		updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyBackspace})
@@ -486,8 +486,8 @@ func TestSFTPStaleResultPreservesOpenInput(t *testing.T) {
 	if fm.mode != sftpMkdirInput {
 		t.Fatalf("mode = %v, stale result must not close open input", fm.mode)
 	}
-	if fm.inputBuffer != "sec" {
-		t.Fatalf("inputBuffer = %q, typed text must survive stale result", fm.inputBuffer)
+	if fm.lineInput.Value() != "sec" {
+		t.Fatalf("input = %q, typed text must survive stale result", fm.lineInput.Value())
 	}
 }
 
@@ -500,7 +500,7 @@ func TestSFTPInputVisibleWhileLoading(t *testing.T) {
 	if fm.mode != sftpMkdirInput {
 		t.Fatalf("mode = %v, input must open even while loading", fm.mode)
 	}
-	if view := fm.View(); !strings.Contains(view, fm.inputPrompt) {
+	if view := fm.View(); !strings.Contains(view, strings.TrimSpace(fm.lineInput.Prompt)) {
 		t.Fatal("input line must render on top of progress while loading")
 	}
 }

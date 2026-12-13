@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **⌨️ mkdir/rename/password inputs are editable** — the FTP, SFTP, local, WebDAV and S3 browsers hand-rolled a `string` buffer that only appended a backspaced rune, so the caret was stuck at the end. They now share a `bubbles/textinput` line (the same component as the search bar), which means `←`/`→`, `Home`/`End`, `Delete` and `ctrl+w` edit mid-name, an IME paste of several characters is no longer dropped, and a CJK password masks as `*` per display column instead of per byte.
+
+### Fixed
+
+- **📋 The first row no longer vanishes after a refresh** — `table.SetRows` re-renders the content but never touches the viewport offset, so replacing a scrolled list with a shorter one left `YOffset >= 1` and hid the first row even with the cursor back at 0; `g`, up-directory, sort and delete now reset through `GotoTop`, and a row refresh inside the first page replays the cursor from the top instead of trusting the stale offset.
+- **🪟 A toast no longer makes the pane jump a row** — the table height budget only reserved the extras row while a toast/input/loading line was up, so the table grew by one row when a toast appeared and shrank again on the next keypress after it expired. The row is now always reserved.
+
 ## [1.4.3] - 2026-12-02
 
 ### Added

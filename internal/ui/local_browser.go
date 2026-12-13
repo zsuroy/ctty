@@ -54,8 +54,11 @@ type localBrowserModel struct {
 	mode          localBrowserMode
 	sortMode      localSortMode
 
-	inputBuffer string
-	inputPrompt string
+	// Shared single-line input for mkdir/rename, backed by bubbles
+	// textinput (same component as the search bar). It owns the cursor,
+	// so left/right/Home/End/Delete/ctrl+w and friends work without
+	// hand-rolled editing code.
+	lineInput   textinput.Model
 	pendingPath string
 
 	showInfo   bool
@@ -103,6 +106,7 @@ func NewLocalBrowserForm(styles Styles, width, height int, startDir string) *loc
 	m.searchInput.Placeholder = i18n.T("sftp.search_placeholder")
 	m.searchInput.CharLimit = 128
 	m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+	m.lineInput = textinput.New()
 	m.refresh()
 	return m
 }
@@ -287,8 +291,9 @@ func (m *localBrowserModel) updateRows() {
 		rows = append(rows, emptyRow)
 	}
 	m.table.SetRows(rows)
+	syncTableViewport(&m.table)
 	if m.table.Cursor() >= len(rows) {
-		m.table.SetCursor(0)
+		resetTableCursor(&m.table)
 	}
 }
 
@@ -374,6 +379,7 @@ func (m *localBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+		m.updateLineInputWidth()
 		m.table.SetHeight(m.tableHeight())
 		m.updateRows()
 		return m, nil
@@ -430,11 +436,12 @@ func (m *localBrowserModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	case "[":
 		return m, func() tea.Msg { return switchProtocolMsg{target: ViewS3} }
 	case "g":
-		m.table.SetCursor(0)
+		resetTableCursor(&m.table)
 		return m, nil
 	case "G":
 		if len(m.files) > 0 {
 			m.table.SetCursor(len(m.files) - 1)
+			syncTableViewport(&m.table)
 		}
 		return m, nil
 	case "/", "ctrl+f":
@@ -445,9 +452,7 @@ func (m *localBrowserModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 		return m, m.openSelected()
 	case "n":
 		m.mode = localMkdirInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("sftp.mkdir_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.mkdir_prompt"), "", false, m.width-2)
 	case "d":
 		full := m.selected()
 		if full == "" || m.showingDrives {
@@ -463,9 +468,7 @@ func (m *localBrowserModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 		}
 		m.pendingPath = full
 		m.mode = localRenameInput
-		m.inputBuffer = filepath.Base(full)
-		m.inputPrompt = i18n.T("sftp.rename_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("sftp.rename_prompt"), filepath.Base(full), false, m.width-2)
 	case "e":
 		full := m.selected()
 		if full == "" || m.showingDrives {
@@ -498,7 +501,7 @@ func (m *localBrowserModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 		m.sortMode = (m.sortMode + 1) % numLocalSortModes
 		m.sortFiles()
 		m.updateRows()
-		m.table.SetCursor(0)
+		resetTableCursor(&m.table)
 		m.setStatus(i18n.T("local.sort_toast", m.sortModeLabel()))
 		return m, nil
 	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
@@ -516,7 +519,7 @@ func (m *localBrowserModel) goParent() tea.Cmd {
 		if drives := listLocalDrives(); len(drives) > 0 {
 			m.showingDrives = true
 			m.refresh()
-			m.table.SetCursor(0)
+			resetTableCursor(&m.table)
 		}
 		return nil
 	}
@@ -526,7 +529,7 @@ func (m *localBrowserModel) goParent() tea.Cmd {
 	}
 	m.cwd = parent
 	m.refresh()
-	m.table.SetCursor(0)
+	resetTableCursor(&m.table)
 	return nil
 }
 
@@ -539,7 +542,7 @@ func (m *localBrowserModel) openSelected() tea.Cmd {
 		m.showingDrives = false
 		m.cwd = full
 		m.refresh()
-		m.table.SetCursor(0)
+		resetTableCursor(&m.table)
 		return nil
 	}
 	info, err := os.Stat(full)
@@ -549,7 +552,7 @@ func (m *localBrowserModel) openSelected() tea.Cmd {
 	if info.IsDir() {
 		m.cwd = full
 		m.refresh()
-		m.table.SetCursor(0)
+		resetTableCursor(&m.table)
 		return nil
 	}
 	if err := openExternal(full); err != nil {
@@ -574,18 +577,52 @@ func (m *localBrowserModel) handleSearchKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	return m, cmd
 }
 
+// openLineInput focuses the shared mkdir/rename/password input with the
+// given prompt and initial value. The cursor starts at the end, matching
+// the old prefilled-rename behaviour. containerWidth is the width of the
+// container the input line renders in (the browser pane, or the form
+// page for passwords).
+func (m *localBrowserModel) openLineInput(prompt, value string, echoPassword bool, containerWidth int) tea.Cmd {
+	m.lineInput.Prompt = prompt + " "
+	if echoPassword {
+		m.lineInput.EchoMode = textinput.EchoPassword
+	} else {
+		m.lineInput.EchoMode = textinput.EchoNormal
+	}
+	m.lineInput.Width = lineInputWidth(containerWidth, m.lineInput.Prompt)
+	m.lineInput.SetValue(value)
+	m.lineInput.CursorEnd()
+	return m.lineInput.Focus()
+}
+
+// closeLineInput blurs the shared input and clears its value.
+func (m *localBrowserModel) closeLineInput() {
+	m.lineInput.Blur()
+	m.lineInput.SetValue("")
+}
+
+// updateLineInputWidth re-fits the shared input after a resize.
+func (m *localBrowserModel) updateLineInputWidth() {
+	switch m.mode {
+	case localMkdirInput, localRenameInput:
+		m.lineInput.Width = lineInputWidth(m.width-2, m.lineInput.Prompt)
+	}
+}
+
 func (m *localBrowserModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc", "ctrl+c":
+		m.closeLineInput()
 		m.mode = localBrowse
-		m.inputBuffer = ""
-		return m, nil
+		return m, cmd
 	case "enter":
-		name := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		name := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = localBrowse
 		if name == "" {
-			return m, nil
+			return m, cmd
 		}
 		if err := os.Mkdir(filepath.Join(m.cwd, name), 0755); err != nil {
 			m.setStatus(i18n.T("sftp.mkdir_failed", err))
@@ -593,35 +630,28 @@ func (m *localBrowserModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd
 			m.setStatus(i18n.T("sftp.mkdir_success", name))
 		}
 		m.refresh()
-		return m, nil
-	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-		return m, nil
-	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
-		return m, nil
+		return m, cmd
 	}
+	return m, cmd
 }
 
 func (m *localBrowserModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc", "ctrl+c":
+		m.closeLineInput()
 		m.mode = localBrowse
 		m.pendingPath = ""
-		m.inputBuffer = ""
-		return m, nil
+		return m, cmd
 	case "enter":
-		newName := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		newName := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = localBrowse
 		old := m.pendingPath
 		m.pendingPath = ""
 		if newName == "" || old == "" || newName == filepath.Base(old) {
-			return m, nil
+			return m, cmd
 		}
 		if err := os.Rename(old, filepath.Join(filepath.Dir(old), newName)); err != nil {
 			m.setStatus(i18n.T("sftp.rename_failed", err))
@@ -629,18 +659,9 @@ func (m *localBrowserModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cm
 			m.setStatus(i18n.T("sftp.rename_success", filepath.Base(old), newName))
 		}
 		m.refresh()
-		return m, nil
-	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-		return m, nil
-	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
-		return m, nil
+		return m, cmd
 	}
+	return m, cmd
 }
 
 func (m *localBrowserModel) handleDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -797,7 +818,7 @@ func (m *localBrowserModel) View() string {
 	}
 	if m.mode == localMkdirInput || m.mode == localRenameInput {
 		inputStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(PrimaryColor))
-		extras = append(extras, inputStyle.Render(fmt.Sprintf("  %s %s_", m.inputPrompt, m.inputBuffer)))
+		extras = append(extras, inputStyle.Render("  "+m.lineInput.View()))
 	}
 
 	var helpParts []string

@@ -179,8 +179,8 @@ func TestFTPRenameFlow(t *testing.T) {
 	if fm.mode != ftpRenameInput {
 		t.Fatalf("mode = %v, want rename input", fm.mode)
 	}
-	if fm.inputBuffer != "a.bin" {
-		t.Fatalf("inputBuffer = %q, want prefilled a.bin", fm.inputBuffer)
+	if fm.lineInput.Value() != "a.bin" {
+		t.Fatalf("input = %q, want prefilled a.bin", fm.lineInput.Value())
 	}
 
 	for range len("a.bin") {
@@ -444,8 +444,8 @@ func TestFTPLocalRenameFlow(t *testing.T) {
 	if fm.mode != ftpRenameInput || !fm.localOp {
 		t.Fatalf("mode = %v localOp = %v, want local rename input", fm.mode, fm.localOp)
 	}
-	if fm.inputBuffer != "old.bin" {
-		t.Fatalf("inputBuffer = %q, want prefilled old.bin", fm.inputBuffer)
+	if fm.lineInput.Value() != "old.bin" {
+		t.Fatalf("input = %q, want prefilled old.bin", fm.lineInput.Value())
 	}
 	for range len("old.bin") {
 		updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyBackspace})
@@ -671,8 +671,8 @@ func TestFTPStaleResultPreservesOpenInput(t *testing.T) {
 	if fm.mode != ftpMkdirInput {
 		t.Fatalf("mode = %v, stale result must not close open input", fm.mode)
 	}
-	if fm.inputBuffer != "sec" {
-		t.Fatalf("inputBuffer = %q, typed text must survive stale result", fm.inputBuffer)
+	if fm.lineInput.Value() != "sec" {
+		t.Fatalf("input = %q, typed text must survive stale result", fm.lineInput.Value())
 	}
 }
 

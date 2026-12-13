@@ -68,8 +68,11 @@ type ftpFormModel struct {
 	transferCancel context.CancelFunc
 	queue          ftpTransferQueue
 
-	inputBuffer  string
-	inputPrompt  string
+	// Shared single-line input for mkdir/rename/password, backed by
+	// bubbles textinput (same component as the search bar). It owns the
+	// cursor, so left/right/Home/End/Delete/ctrl+w and friends work
+	// without hand-rolled editing code.
+	lineInput    textinput.Model
 	selected     *ftpclient.RemoteEntry
 	statusMsg    string
 	statusExpiry time.Time
@@ -179,6 +182,7 @@ func NewFTPFormWithLayout(styles Styles, width, height int, siteName string, lay
 	m.searchInput.Placeholder = i18n.T("search.placeholder")
 	m.searchInput.CharLimit = 50
 	m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+	m.lineInput = textinput.New()
 	return m
 }
 
@@ -229,9 +233,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ftpPasswordPromptMsg:
 		m.loading = false
 		m.mode = ftpPasswordInput
-		m.inputBuffer = ""
-		m.inputPrompt = fmt.Sprintf("FTP password for %s@%s:", m.site.User, m.site.Addr())
-		return m, nil
+		return m, m.openLineInput(fmt.Sprintf("FTP password for %s@%s:", m.site.User, m.site.Addr()), "", true, formPageInnerWidth(m.width))
 
 	case ftpErrorMsg:
 		m.loading = false
@@ -298,7 +300,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		if !m.inInput() {
 			m.mode = ftpBrowse
-			m.inputBuffer = ""
+			m.lineInput.SetValue("")
 		}
 		if msg.success {
 			statusCmd := m.setStatus(i18n.T("ftp.dir_created", msg.name))
@@ -323,7 +325,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selected = nil
 		if !m.inInput() {
 			m.mode = ftpBrowse
-			m.inputBuffer = ""
+			m.lineInput.SetValue("")
 		}
 		if msg.success {
 			statusCmd := m.setStatus(i18n.T("ftp.rename_success", msg.oldName, msg.newName))
@@ -335,6 +337,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.searchInput.Width = searchInputWidth(m.width, i18n.T("search.prompt"))
+		m.updateLineInputWidth()
 		h := m.paneTableHeight()
 		m.remoteTbl.SetHeight(h)
 		m.localTbl.SetHeight(h)
@@ -391,27 +394,22 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *ftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc", "ctrl+c":
-		return m, func() tea.Msg { return ftpDoneMsg{} }
+		m.closeLineInput()
+		return m, tea.Batch(cmd, func() tea.Msg { return ftpDoneMsg{} })
 	case "enter":
-		m.password = m.inputBuffer
+		m.password = m.lineInput.Value()
+		m.closeLineInput()
 		m.loading = true
 		m.mode = ftpBrowse
 		// Persist to dedicated FTP cred store (not SSH vault).
 		_ = ftpcred.SetPassword(m.siteName, m.password)
-		return m, m.connectCmd(m.password)
-	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-		return m, nil
-	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
-		return m, nil
+		return m, tea.Batch(cmd, m.connectCmd(m.password))
 	}
+	return m, cmd
 }
 
 func (m *ftpFormModel) handleDownloadConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -435,90 +433,76 @@ func (m *ftpFormModel) handleDownloadConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd
 }
 
 func (m *ftpFormModel) handleMkdirInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc", "ctrl+c":
+		m.closeLineInput()
 		m.mode = ftpBrowse
-		m.inputBuffer = ""
 		m.localOp = false
-		return m, nil
+		return m, cmd
 	case "enter":
-		name := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		name := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = ftpBrowse
 		if name == "" {
 			m.localOp = false
-			return m, nil
+			return m, cmd
 		}
 		if m.localOp {
 			m.localOp = false
 			if err := os.Mkdir(filepath.Join(m.localCwd, name), 0755); err != nil {
-				return m, m.setStatus(i18n.T("ftp.mkdir_failed", err))
+				return m, tea.Batch(cmd, m.setStatus(i18n.T("ftp.mkdir_failed", err)))
 			}
 			m.refreshLocal()
 			m.clampActiveCursor()
-			return m, m.setStatus(i18n.T("ftp.dir_created", name))
+			return m, tea.Batch(cmd, m.setStatus(i18n.T("ftp.dir_created", name)))
 		}
 		m.loading = true
-		return m, m.mkdirCmd(name, path.Join(m.cwd, name))
-	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-		return m, nil
-	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
-		return m, nil
+		return m, tea.Batch(cmd, m.mkdirCmd(name, path.Join(m.cwd, name)))
 	}
+	return m, cmd
 }
 
 func (m *ftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.lineInput, cmd = m.lineInput.Update(msg)
 	switch msg.String() {
 	case "esc", "ctrl+c":
+		m.closeLineInput()
 		m.mode = ftpBrowse
 		m.selected = nil
-		m.inputBuffer = ""
 		m.localOp = false
 		m.pendingLocalPath = ""
-		return m, nil
+		return m, cmd
 	case "enter":
-		newName := strings.TrimSpace(m.inputBuffer)
-		m.inputBuffer = ""
+		newName := strings.TrimSpace(m.lineInput.Value())
+		m.closeLineInput()
 		m.mode = ftpBrowse
 		if m.localOp {
 			m.localOp = false
 			old := m.pendingLocalPath
 			m.pendingLocalPath = ""
 			if newName == "" || old == "" || newName == filepath.Base(old) {
-				return m, nil
+				return m, cmd
 			}
 			if err := os.Rename(old, filepath.Join(filepath.Dir(old), newName)); err != nil {
-				return m, m.setStatus(i18n.T("ftp.rename_failed", err))
+				return m, tea.Batch(cmd, m.setStatus(i18n.T("ftp.rename_failed", err)))
 			}
 			m.refreshLocal()
 			m.clampActiveCursor()
-			return m, m.setStatus(i18n.T("ftp.rename_success", filepath.Base(old), newName))
+			return m, tea.Batch(cmd, m.setStatus(i18n.T("ftp.rename_success", filepath.Base(old), newName)))
 		}
 		if newName == "" || m.selected == nil || newName == m.selected.Name {
 			m.selected = nil
-			return m, nil
+			return m, cmd
 		}
 		oldName := m.selected.Name
 		m.selected = nil
 		m.loading = true
-		return m, m.renameCmd(oldName, path.Join(m.cwd, oldName), path.Join(m.cwd, newName))
-	case "backspace":
-		if r := []rune(m.inputBuffer); len(r) > 0 {
-			m.inputBuffer = string(r[:len(r)-1])
-		}
-		return m, nil
-	default:
-		if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
-			m.inputBuffer += string(msg.Runes)
-		}
-		return m, nil
+		return m, tea.Batch(cmd, m.renameCmd(oldName, path.Join(m.cwd, oldName), path.Join(m.cwd, newName)))
 	}
+	return m, cmd
 }
 
 func (m *ftpFormModel) handleDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -634,7 +618,7 @@ func (m *ftpFormModel) clampTableCursor(tbl *table.Model, count int) {
 	if count == 0 || (tbl.Cursor() >= 0 && tbl.Cursor() < count) {
 		return
 	}
-	tbl.SetCursor(0)
+	resetTableCursor(tbl)
 }
 
 func (m *ftpFormModel) clampActiveCursor() {
@@ -701,9 +685,7 @@ func (m *ftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.localOp = m.focusLocal
 		m.mode = ftpMkdirInput
-		m.inputBuffer = ""
-		m.inputPrompt = i18n.T("ftp.mkdir_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("ftp.mkdir_prompt"), "", false, m.width-2)
 	case "R":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -866,6 +848,40 @@ func (m *ftpFormModel) selectedLocal() string {
 	return files[idx]
 }
 
+// openLineInput focuses the shared mkdir/rename/password input with the
+// given prompt and initial value. The cursor starts at the end, matching
+// the old prefilled-rename behaviour. containerWidth is the width of the
+// container the input line renders in (the browser pane, or the form
+// page for passwords).
+func (m *ftpFormModel) openLineInput(prompt, value string, echoPassword bool, containerWidth int) tea.Cmd {
+	m.lineInput.Prompt = prompt + " "
+	if echoPassword {
+		m.lineInput.EchoMode = textinput.EchoPassword
+	} else {
+		m.lineInput.EchoMode = textinput.EchoNormal
+	}
+	m.lineInput.Width = lineInputWidth(containerWidth, m.lineInput.Prompt)
+	m.lineInput.SetValue(value)
+	m.lineInput.CursorEnd()
+	return m.lineInput.Focus()
+}
+
+// closeLineInput blurs the shared input and clears its value.
+func (m *ftpFormModel) closeLineInput() {
+	m.lineInput.Blur()
+	m.lineInput.SetValue("")
+}
+
+// updateLineInputWidth re-fits the shared input after a resize.
+func (m *ftpFormModel) updateLineInputWidth() {
+	switch m.mode {
+	case ftpMkdirInput, ftpRenameInput:
+		m.lineInput.Width = lineInputWidth(m.width-2, m.lineInput.Prompt)
+	case ftpPasswordInput:
+		m.lineInput.Width = lineInputWidth(formPageInnerWidth(m.width), m.lineInput.Prompt)
+	}
+}
+
 func (m *ftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	m.localOp = false
 	m.pendingLocalPath = ""
@@ -878,9 +894,7 @@ func (m *ftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 		m.localOp = true
 		m.pendingLocalPath = full
 		m.mode = ftpRenameInput
-		m.inputBuffer = filepath.Base(full)
-		m.inputPrompt = i18n.T("ftp.rename_prompt")
-		return m, nil
+		return m, m.openLineInput(i18n.T("ftp.rename_prompt"), filepath.Base(full), false, m.width-2)
 	}
 	e := m.selectedRemote()
 	if e == nil {
@@ -888,9 +902,7 @@ func (m *ftpFormModel) startRenameInput() (tea.Model, tea.Cmd) {
 	}
 	m.selected = e
 	m.mode = ftpRenameInput
-	m.inputBuffer = e.Name
-	m.inputPrompt = i18n.T("ftp.rename_prompt")
-	return m, nil
+	return m, m.openLineInput(i18n.T("ftp.rename_prompt"), e.Name, false, m.width-2)
 }
 
 func (m *ftpFormModel) remoteUp() tea.Cmd {
@@ -1010,6 +1022,7 @@ func (m *ftpFormModel) updateRemoteRows() {
 		rows = append(rows, table.Row{name, kind, formatSize(e.Size)})
 	}
 	m.remoteTbl.SetRows(rows)
+	syncTableViewport(&m.remoteTbl)
 }
 
 func (m *ftpFormModel) updateLocalRows() {
@@ -1034,21 +1047,25 @@ func (m *ftpFormModel) updateLocalRows() {
 		rows = append(rows, table.Row{name, kind, sz})
 	}
 	m.localTbl.SetRows(rows)
+	syncTableViewport(&m.localTbl)
 }
 
 func (m *ftpFormModel) paneTableHeight() int {
 	// Frame budget: header(1) + paths(2) + search(3) + table box(h+2) +
-	// help(3 tall, 1 compact) + status/extras row(1 when a toast is up or
-	// an mkdir/rename input is open). The frame must never exceed the
-	// terminal height: on overflow the alt-screen scrolls and the diff
-	// renderer never rewrites the unchanged header, losing it permanently.
-	overhead := 11
+	// help(3 tall, 1 compact) + status/extras row(1). The frame must never
+	// exceed the terminal height: on overflow the alt-screen scrolls and
+	// the diff renderer never rewrites the unchanged header, losing it
+	// permanently.
+	//
+	// The extras row is always reserved, even when no toast/input/loading
+	// line is showing: the old code only added it while an extra line was
+	// active, so the table grew/shrank by one row every time a toast
+	// appeared or expired. The expiry schedules no repaint, so the extra
+	// row popped in on the user's next keypress, looking like a rendering
+	// glitch (one more row, the last one of the page, after down+up).
+	overhead := 12
 	if m.height < 20 {
-		overhead = 9
-	}
-	if m.mode == ftpMkdirInput || m.mode == ftpRenameInput ||
-		m.mode == ftpDownloadConfirm || m.statusActive() || m.transferring || m.refreshing {
-		overhead++
+		overhead = 10
 	}
 	h := m.height - overhead
 	if h < 3 {
@@ -1461,9 +1478,8 @@ func (m *ftpFormModel) View() string {
 		inner := formPageInnerWidth(m.width)
 		body := lipgloss.NewStyle().Width(inner).Render(
 			m.styles.FormTitle.Render(" FTP — Password ") + "\n\n" +
-				fmt.Sprintf("  %s\n", m.inputPrompt) +
-				fmt.Sprintf("  %s_\n", strings.Repeat("*", len(m.inputBuffer))) +
-				"\n" + m.styles.HelpText.Render("  "+i18n.T("ftp.help_password")) +
+				"  " + m.lineInput.View() + "\n\n" +
+				m.styles.HelpText.Render("  "+i18n.T("ftp.help_password")) +
 				"\n" + m.styles.HelpText.Render("  "+i18n.T("ftp.cred_hint")))
 		return renderFormPage(m.styles, m.width, body)
 	}
@@ -1531,7 +1547,7 @@ func (m *ftpFormModel) View() string {
 
 	if m.mode == ftpMkdirInput || m.mode == ftpRenameInput {
 		extras = append(extras, lipgloss.NewStyle().Foreground(lipgloss.Color(PrimaryColor)).Render(
-			fmt.Sprintf("  %s %s_", m.inputPrompt, m.inputBuffer)))
+			"  "+m.lineInput.View()))
 	}
 
 	var helpParts []string
