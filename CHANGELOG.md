@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **📋 The first row no longer vanishes after a refresh** — `table.SetRows` re-renders the content but never touches the viewport offset, so replacing a scrolled list with a shorter one left `YOffset >= 1` and hid the first row even with the cursor back at 0; `g`, up-directory, sort and delete now reset through `GotoTop`, and a row refresh inside the first page replays the cursor from the top instead of trusting the stale offset.
 - **🪟 A toast no longer makes the pane jump a row** — the table height budget only reserved the extras row while a toast/input/loading line was up, so the table grew by one row when a toast appeared and shrank again on the next keypress after it expired. The row is now always reserved.
+- **⚙️ Settings no longer hide the WebDAV/S3 layout fields** — the auto-scroll that follows the focused field had no title lookup for those two keys, so on a short terminal they stayed off-screen and looked like empty rows. Both are mapped now, and a test walks every field to confirm it stays visible.
+
+### Changed
+
+- **❓ The help page advertises the assistant keys** — the serial and telnet entries were a single "F12 in monitor: full key map" line, which gave new users no reason to open v1.4.0's flagship assistants. They now name the quick-command key (`F9`) and the key map (`F12`), and telnet also points at its raw passthrough (`F8`).
 
 ## [1.4.3] - 2026-12-02
 

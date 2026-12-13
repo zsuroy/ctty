@@ -34,6 +34,33 @@ func TestHelpFormTopBorderVisibleOnSmallHeight(t *testing.T) {
 	}
 }
 
+// TestHelpFormSurfacesAssistantKeys ensures the main help page advertises the
+// serial/telnet assistant's headline shortcuts instead of a vague footnote.
+// These two assistants are the flagship features added in v1.4.0; a bare
+// "F12 in monitor" line gave new users no reason to explore them.
+func TestHelpFormSurfacesAssistantKeys(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		i18n.SetLang(lang)
+		help := NewHelpForm(NewStyles(160), 160, 60, "v1.4.3")
+		view := help.View()
+
+		for _, key := range []string{"help.serial_assistant", "help.telnet_assistant"} {
+			desc := i18n.T(key)
+			if !strings.Contains(view, desc) {
+				t.Errorf("[%s] help view missing %q description: %q", lang, key, desc)
+			}
+			// The description must name concrete keys, not just point at F12.
+			if !strings.Contains(desc, "F9") {
+				t.Errorf("[%s] %q no longer advertises the quick-command key F9: %q", lang, key, desc)
+			}
+			if !strings.Contains(desc, "F12") {
+				t.Errorf("[%s] %q no longer advertises the full key map (F12): %q", lang, key, desc)
+			}
+		}
+	}
+	i18n.SetLang("en")
+}
+
 func TestHelpFormIncludesV1Shortcuts(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
 		i18n.SetLang(lang)
