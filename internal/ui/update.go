@@ -560,8 +560,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.serialForm = nil
 		// How this connection opens is a setting, not a hard-coded split:
 		// the CLI flag wins, then the device's own mode, then the global
-		// start mode, and only then the per-entry default (raw for
-		// 'ctty serial', the monitor inside the TUI).
+		// start mode, and only then the built-in default (the assistant
+		// monitor — 'ctty serial' and the TUI resolve the same way).
 		if m.serialConnectMode(msg.device) == serialconfig.ModeRaw {
 			return m, execInTerminal(serialconfig.NewExecCommand(msg.device), func(err error) tea.Msg {
 				return serialConnectDoneMsg{err: err}
@@ -728,8 +728,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case telnetConnectMsg:
 		// How this connection opens is a setting, not a hard-coded split:
 		// the CLI flag wins, then the host's own mode, then the global
-		// start mode, and only then the per-entry default (raw for
-		// 'ctty telnet', the monitor inside the TUI).
+		// start mode, and only then the built-in default (the assistant
+		// monitor — 'ctty telnet' and the TUI resolve the same way).
 		m.telnetForm = nil
 		if m.telnetConnectMode(msg.host) == telnetconfig.ModeRaw {
 			// Suspend the TUI and run the interactive telnet bridge; the

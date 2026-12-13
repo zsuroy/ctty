@@ -207,15 +207,15 @@ type telnetMonitorModel struct {
 	helpExpanded bool
 }
 
-// telnetConnectMode decides which UI a device opens in. The order mirrors
-// telnetconfig.ResolveMode — CLI override, device mode, global setting,
-// built-in per-entry default — so the TUI and the CLI can never disagree.
+// telnetConnectMode decides which UI a device opens in. It delegates to
+// telnetconfig.ResolveMode — CLI override, host mode, global setting,
+// built-in default — so the TUI and the CLI can never disagree.
 func (m Model) telnetConnectMode(dev telnetconfig.TelnetHost) string {
 	global := ""
 	if m.appConfig != nil {
 		global = config.NormalizeTelnetStartMode(m.appConfig.TelnetStartMode)
 	}
-	return telnetconfig.ResolveMode(m.telnetForceMode, dev.Mode, global, m.telnetOnly)
+	return telnetconfig.ResolveMode(m.telnetForceMode, dev.Mode, global)
 }
 
 func newTelnetMonitor(styles Styles, width, height int, dev telnetconfig.TelnetHost) *telnetMonitorModel {

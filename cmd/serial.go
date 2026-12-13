@@ -42,7 +42,7 @@ Direct connect resolves a saved device name first and otherwise treats the
 argument as a device path (e.g. COM3, /dev/ttyUSB0), using --baud when given.
 --raw keeps the plain terminal passthrough (Ctrl+] disconnects); --monitor
 opens the assistant monitor. Without a flag the saved device mode wins, then
-the "Serial connect mode" setting, then the standalone default (raw).
+the "Serial connect mode" setting, then the default (assistant).
 
 Auto-detected ports appear in the TUI only; CLI list/search/info read
 serial.json in ctty's config directory (~/.config/ctty on Unix, %APPDATA%\ctty
@@ -116,7 +116,7 @@ func completeSerialNames(toComplete string) []string {
 // without going through the device list — the CLI-friendly form
 // 'ctty serial COM3 --raw'. Mode resolution matches the TUI: --raw /
 // --monitor win, then the saved device mode, then the global setting,
-// then the standalone default (raw).
+// then the default (assistant).
 func runSerialDirect(cmd *cobra.Command, target string) {
 	if serialRaw && serialMonitor {
 		fmt.Fprintln(os.Stderr, "Error: --raw and --monitor are mutually exclusive")
@@ -144,7 +144,7 @@ func runSerialDirect(cmd *cobra.Command, target string) {
 	case serialMonitor:
 		override = serialconfig.ModeAssistant
 	}
-	mode := serialconfig.ResolveMode(override, dev.Mode, globalMode, true)
+	mode := serialconfig.ResolveMode(override, dev.Mode, globalMode)
 
 	if mode == serialconfig.ModeRaw {
 		// No TUI at all for the passthrough path: the terminal is already

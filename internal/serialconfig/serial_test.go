@@ -3,25 +3,25 @@ package serialconfig
 import "testing"
 
 func TestResolveModePrecedence(t *testing.T) {
-	// CLI flag > device mode > global setting > built-in per-entry default.
 	cases := []struct {
 		name                     string
 		override, device, global string
-		standalone               bool
 		want                     string
 	}{
-		{"flag beats everything", ModeAssistant, ModeRaw, ModeRaw, true, ModeAssistant},
-		{"device beats global", "", ModeAssistant, ModeRaw, false, ModeAssistant},
-		{"global beats default", "", ModeInherit, ModeRaw, false, ModeRaw},
-		{"standalone default is raw", "", ModeInherit, "auto", true, ModeRaw},
-		{"tui default is assistant", "", ModeInherit, "", false, ModeAssistant},
-		{"legacy alias normalises", "passthrough", "", "", false, ModeRaw},
-		{"garbage inherits", "nonsense", "", "", false, ModeAssistant},
+		{"flag beats everything", ModeAssistant, ModeRaw, ModeRaw, ModeAssistant},
+		{"raw flag beats device assistant", ModeRaw, ModeAssistant, ModeAssistant, ModeRaw},
+		{"device beats global", "", ModeAssistant, ModeRaw, ModeAssistant},
+		{"device raw beats global assistant", "", ModeRaw, ModeAssistant, ModeRaw},
+		{"global beats default", "", ModeInherit, ModeRaw, ModeRaw},
+		{"default is assistant", "", ModeInherit, "auto", ModeAssistant},
+		{"empty everything is assistant", "", ModeInherit, "", ModeAssistant},
+		{"legacy alias normalises", "passthrough", "", "", ModeRaw},
+		{"garbage inherits", "nonsense", "", "", ModeAssistant},
 	}
 	for _, c := range cases {
-		if got := ResolveMode(c.override, c.device, c.global, c.standalone); got != c.want {
-			t.Errorf("%s: ResolveMode(%q,%q,%q,%v) = %q, want %q",
-				c.name, c.override, c.device, c.global, c.standalone, got, c.want)
+		if got := ResolveMode(c.override, c.device, c.global); got != c.want {
+			t.Errorf("%s: ResolveMode(%q,%q,%q) = %q, want %q",
+				c.name, c.override, c.device, c.global, got, c.want)
 		}
 	}
 }

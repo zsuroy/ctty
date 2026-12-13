@@ -103,14 +103,16 @@ type AppConfig struct {
 	WebDAVLayout    WebDAVLayout      `json:"webdav_layout,omitempty"`
 	S3Layout        S3Layout          `json:"s3_layout,omitempty"`
 	// SerialStartMode picks how serial devices open by default:
-	// SerialStartAuto keeps the per-entry default (raw for 'ctty serial',
-	// assistant monitor from the TUI); SerialStartAssistant / SerialStartRaw
-	// force one everywhere. A device's own mode still wins over this.
+	// SerialStartAuto keeps the built-in default (the assistant monitor,
+	// for both the TUI and 'ctty serial'); SerialStartAssistant /
+	// SerialStartRaw force one everywhere. A device's own mode still wins
+	// over this.
 	SerialStartMode string `json:"serial_start_mode,omitempty"`
 	// TelnetStartMode picks how telnet hosts open by default:
-	// TelnetStartAuto keeps the per-entry default (raw for 'ctty telnet',
-	// assistant monitor from the TUI); TelnetStartAssistant / TelnetStartRaw
-	// force one everywhere. A host's own mode still wins over this.
+	// TelnetStartAuto keeps the built-in default (the assistant monitor,
+	// for both the TUI and 'ctty telnet'); TelnetStartAssistant /
+	// TelnetStartRaw force one everywhere. A host's own mode still wins
+	// over this.
 	TelnetStartMode string `json:"telnet_start_mode,omitempty"`
 	// Quiet suppresses ctty's own informational output when connecting.
 	Quiet bool `json:"quiet,omitempty"`
@@ -121,8 +123,8 @@ type AppConfig struct {
 	CorruptBackup string `json:"-"`
 }
 
-// Default start modes. "auto" preserves the historical split so an
-// upgraded config keeps behaving exactly as before.
+// Default start modes. "auto" means the built-in default — the assistant
+// monitor — for both the TUI and the standalone CLI verbs.
 const (
 	SerialStartAuto      = "auto"
 	SerialStartAssistant = "assistant"

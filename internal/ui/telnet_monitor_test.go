@@ -384,10 +384,6 @@ func TestTelnetConnectModeResolution(t *testing.T) {
 	if got := m.telnetConnectMode(dev); got != telnetconfig.ModeAssistant {
 		t.Fatalf("TUI default = %q, want assistant", got)
 	}
-	m.telnetOnly = true
-	if got := m.telnetConnectMode(dev); got != telnetconfig.ModeRaw {
-		t.Fatalf("standalone default = %q, want raw", got)
-	}
 	m.appConfig = &config.AppConfig{TelnetStartMode: config.TelnetStartAssistant}
 	if got := m.telnetConnectMode(dev); got != telnetconfig.ModeAssistant {
 		t.Fatalf("global assistant = %q, want assistant", got)
