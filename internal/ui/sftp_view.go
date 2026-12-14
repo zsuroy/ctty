@@ -32,6 +32,7 @@ const (
 	sftpMkdirInput
 	sftpRenameInput
 	sftpDeleteConfirm
+	sftpBatchDeleteConfirm
 	sftpPasswordInput
 	sftpPassphraseInput
 	sftpError
@@ -90,6 +91,10 @@ type sftpFormModel struct {
 	showInfo   bool
 	entryInfo  *sftpEntryInfo
 	infoScroll int
+
+	// Multi-selection of remote entries (Space to toggle, Ctrl+A to select all).
+	// Keys are entry names in the current directory.
+	selectedNames map[string]bool
 
 	// For confirm dialogs
 	selectedEntry *sftpconfig.RemoteEntry
@@ -164,6 +169,12 @@ type sftpDeleteResultMsg struct {
 	filename string
 	success  bool
 	err      error
+}
+
+type sftpBatchDeleteResultMsg struct {
+	total   int
+	failed  int
+	removed int
 }
 
 type sftpMkdirResultMsg struct {
@@ -417,6 +428,58 @@ func (m *sftpFormModel) deleteCmd(entry sftpconfig.RemoteEntry, remotePath strin
 	}
 }
 
+// startBatchDownload queues every selected remote entry for download. The
+// transfer queue runs them one at a time and drives the existing progress UI.
+func (m *sftpFormModel) startBatchDownload() tea.Cmd {
+	entries := m.selectedRemoteEntries()
+	if len(entries) == 0 {
+		m.setStatus(i18n.T("sftp.batch_none"))
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, e := range entries {
+		job := sftpTransferJob{
+			filename:   e.Name,
+			localPath:  m.localDownloadPath(e.Name),
+			remotePath: path.Join(m.cwd, e.Name),
+			isUpload:   false,
+		}
+		if !m.transferring {
+			cmds = append(cmds, m.requestTransfer(job))
+		} else {
+			m.requestTransfer(job)
+		}
+	}
+	m.setStatus(i18n.T("sftp.batch_download", len(entries)))
+	m.clearSelection()
+	m.updateRemoteRows()
+	return tea.Batch(cmds...)
+}
+
+// batchDeleteCmd removes all selected entries in one goroutine and reports the
+// tally, keeping the confirmation flow to a single round trip.
+func (m *sftpFormModel) batchDeleteCmd(entries []sftpconfig.RemoteEntry) tea.Cmd {
+	return func() tea.Msg {
+		removed := 0
+		failed := 0
+		for _, e := range entries {
+			remotePath := path.Join(m.cwd, e.Name)
+			var err error
+			if e.IsDir {
+				err = m.client.RemoveAll(remotePath)
+			} else {
+				err = m.client.Remove(remotePath)
+			}
+			if err != nil {
+				failed++
+			} else {
+				removed++
+			}
+		}
+		return sftpBatchDeleteResultMsg{total: len(entries), failed: failed, removed: removed}
+	}
+}
+
 func (m *sftpFormModel) mkdirCmd(remotePath string) tea.Cmd {
 	return func() tea.Msg {
 		err := m.client.Mkdir(remotePath)
@@ -470,6 +533,12 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("Refresh failed: " + msg.err.Error())
 			return m, nil
 		}
+		// Selection is keyed by entry name in a directory; clear it when the
+		// directory actually changes (in-place refreshes keep the selection).
+		changedDir := msg.cwd != "" && msg.cwd != m.cwd
+		if changedDir {
+			m.clearSelection()
+		}
 		m.entries = msg.entries
 		m.cwd = msg.cwd
 		m.sortEntries()
@@ -506,6 +575,15 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sftpUploadResultMsg:
 		return m, m.handleTransferResult(msg.gen, msg.filename, msg.success, msg.err, true)
+
+	case sftpBatchDeleteResultMsg:
+		m.loading = false
+		m.mode = sftpBrowse
+		m.setFocusLocal(false)
+		m.setStatus(i18n.T("sftp.batch_delete_done", msg.removed, msg.failed))
+		m.clearSelection()
+		m.loading = true
+		return m, m.loadDirCmd(m.cwd)
 
 	case sftpDeleteResultMsg:
 		m.loading = false
@@ -622,7 +700,7 @@ func (m *sftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handlePasswordInput(msg)
 		}
 		// Handle confirm dialogs
-		if m.mode == sftpDownloadConfirm || m.mode == sftpDeleteConfirm {
+		if m.mode == sftpDownloadConfirm || m.mode == sftpDeleteConfirm || m.mode == sftpBatchDeleteConfirm {
 			return m.handleConfirmDialog(msg)
 		}
 
@@ -687,6 +765,32 @@ func (m *sftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.handleLocalEnter()
 		}
 		return m.handleRemoteEnter()
+	case " ":
+		m.toggleSelectRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "ctrl+a":
+		m.selectAllRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "D":
+		// Batch delete the selected remote entries.
+		if m.transferring {
+			return m, m.busyStatus()
+		}
+		if m.focusLocal || m.selectedCount() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		m.mode = sftpBatchDeleteConfirm
+		return m, nil
+	case "Y":
+		// Batch download all selected remote entries.
+		if m.focusLocal || m.selectedCount() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		return m, m.startBatchDownload()
 	case "d":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -984,6 +1088,80 @@ func (m *sftpFormModel) localUp() tea.Cmd {
 	return nil
 }
 
+// toggleSelectRemote toggles selection of the remote entry under the cursor
+// and moves the cursor down, mirroring the host list's Space behaviour.
+func (m *sftpFormModel) toggleSelectRemote() {
+	if m.focusLocal {
+		return
+	}
+	rows := m.filteredRemote()
+	idx := m.remoteTbl.Cursor()
+	if idx < 0 || idx >= len(rows) {
+		return
+	}
+	name := rows[idx].Name
+	if m.selectedNames == nil {
+		m.selectedNames = make(map[string]bool)
+	}
+	if m.selectedNames[name] {
+		delete(m.selectedNames, name)
+	} else {
+		m.selectedNames[name] = true
+	}
+	if idx+1 < len(rows) {
+		m.remoteTbl.SetCursor(idx + 1)
+	}
+}
+
+// selectAllRemote toggles between selecting all visible remote entries and
+// clearing the selection.
+func (m *sftpFormModel) selectAllRemote() {
+	if m.focusLocal {
+		return
+	}
+	rows := m.filteredRemote()
+	if len(rows) == 0 {
+		return
+	}
+	if m.selectedNames == nil {
+		m.selectedNames = make(map[string]bool)
+	}
+	allSelected := true
+	for _, e := range rows {
+		if !m.selectedNames[e.Name] {
+			allSelected = false
+			break
+		}
+	}
+	if allSelected {
+		m.selectedNames = make(map[string]bool)
+		return
+	}
+	for _, e := range rows {
+		m.selectedNames[e.Name] = true
+	}
+}
+
+// selectedRemoteEntries returns the selected entries in the current directory
+// (selection state is pruned to names that still exist).
+func (m *sftpFormModel) selectedRemoteEntries() []sftpconfig.RemoteEntry {
+	var out []sftpconfig.RemoteEntry
+	for _, e := range m.entries {
+		if m.selectedNames[e.Name] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (m *sftpFormModel) clearSelection() {
+	m.selectedNames = make(map[string]bool)
+}
+
+func (m *sftpFormModel) selectedCount() int {
+	return len(m.selectedNames)
+}
+
 func (m *sftpFormModel) selectedRemote() *sftpconfig.RemoteEntry {
 	rows := m.filteredRemote()
 	idx := m.remoteTbl.Cursor()
@@ -1120,11 +1298,15 @@ func (m *sftpFormModel) updateRemoteRows() {
 	m.remoteTbl.SetColumns(cols)
 	var rows []table.Row
 	for _, e := range m.filteredRemote() {
-		name := e.Name
+		mark := ""
+		if m.selectedNames[e.Name] {
+			mark = "✓ "
+		}
+		name := mark + e.Name
 		if e.IsDir {
-			name = "📁 " + name
+			name = mark + "📁 " + e.Name
 		} else {
-			name = "📄 " + name
+			name = mark + "📄 " + e.Name
 		}
 		kind := i18n.T("sftp.type_file")
 		if e.IsDir {
@@ -1573,6 +1755,17 @@ func (m *sftpFormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		return m, nil
 
 	case "enter", "y", "Y":
+		if m.mode == sftpBatchDeleteConfirm {
+			entries := m.selectedRemoteEntries()
+			m.mode = sftpBrowse
+			m.setFocusLocal(false)
+			m.loading = true
+			m.statusMsg = i18n.T("sftp.batch_delete_done", 0, 0)
+			m.statusExpiry = time.Now().Add(10 * time.Second)
+			cmds := []tea.Cmd{m.batchDeleteCmd(entries)}
+			m.clearSelection()
+			return m, tea.Batch(cmds...)
+		}
 		if m.mode == sftpDeleteConfirm && m.localOp {
 			m.localOp = false
 			target := m.pendingLocalPath
@@ -1769,6 +1962,8 @@ func (m *sftpFormModel) View() string {
 	switch m.mode {
 	case sftpDeleteConfirm:
 		return renderConfirmModal(m.width, m.height, m.renderDeleteConfirm())
+	case sftpBatchDeleteConfirm:
+		return renderConfirmModal(m.width, m.height, m.renderBatchDeleteConfirm())
 	case sftpDownloadConfirm:
 		if box := m.renderDownloadConfirm(); box != "" {
 			return renderConfirmModal(m.width, m.height, box)
@@ -1933,6 +2128,19 @@ func (m *sftpFormModel) renderDeleteConfirm() string {
 	return renderConfirmBox(m.styles, m.width,
 		m.styles.ErrorText.Render(i18n.T("delete.title")),
 		i18n.T(confirmKey, name),
+		i18n.T("delete.warning"),
+		m.styles.HelpText.Render(i18n.T("delete.help")),
+	)
+}
+
+func (m *sftpFormModel) renderBatchDeleteConfirm() string {
+	n := m.selectedCount()
+	if n == 0 {
+		return ""
+	}
+	return renderConfirmBox(m.styles, m.width,
+		m.styles.ErrorText.Render(i18n.T("delete.title")),
+		i18n.T("sftp.batch_delete_confirm", n),
 		i18n.T("delete.warning"),
 		m.styles.HelpText.Render(i18n.T("delete.help")),
 	)

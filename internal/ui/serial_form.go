@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -294,10 +295,12 @@ func (m *serialFormModel) filterDevices() {
 		m.filteredDevices = m.devices
 		return
 	}
-	filtered := m.devices[:0]
+	filtered := make([]serialconfig.SerialDevice, 0, len(m.devices))
 	for _, d := range m.devices {
-		if strings.Contains(strings.ToLower(d.Name), query) ||
-			strings.Contains(strings.ToLower(d.Device), query) {
+		hay := strings.ToLower(d.Name + " " + d.Device + " " + d.Parity + " " +
+			d.FlowControl + " " + d.Mode + " " + strconv.Itoa(d.BaudRate) + " " +
+			strconv.Itoa(d.DataBits) + " " + strconv.FormatFloat(d.StopBits, 'f', -1, 64))
+		if strings.Contains(hay, query) {
 			filtered = append(filtered, d)
 		}
 	}

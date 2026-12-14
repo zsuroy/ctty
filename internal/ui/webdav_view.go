@@ -31,6 +31,7 @@ const (
 	webdavMkdirInput
 	webdavRenameInput
 	webdavDeleteConfirm
+	webdavBatchDeleteConfirm
 	webdavPasswordInput
 	webdavError
 )
@@ -51,6 +52,7 @@ type webdavFormModel struct {
 	entries    []webdavclient.RemoteEntry
 	cwd        string
 	localCwd   string
+	selection  fileSelection
 	mode       webdavMode
 	loading    bool
 	refreshing bool
@@ -249,6 +251,10 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(i18n.T("webdav.list_error"), msg.err.Error()))
 			return m, nil
 		}
+		changedDir := msg.cwd != "" && msg.cwd != m.cwd
+		if changedDir {
+			m.selection.clear()
+		}
 		m.entries = msg.entries
 		m.cwd = msg.cwd
 		m.sortEntries()
@@ -291,6 +297,14 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mode = webdavBrowse
 		m.lineInput.SetValue("")
 		return m, m.loadDirCmd(m.cwd)
+
+	case fileBatchDeleteResultMsg:
+		m.loading = false
+		m.mode = webdavBrowse
+		m.selection.clear()
+		statusCmd := m.setStatus(i18n.T("sftp.batch_delete_done", msg.removed, msg.failed))
+		m.loading = true
+		return m, tea.Batch(statusCmd, m.loadDirCmd(m.cwd))
 
 	case webdavDeleteResultMsg:
 		m.loading = false
@@ -355,7 +369,7 @@ func (m *webdavFormModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMkdirInput(msg)
 	case webdavRenameInput:
 		return m.handleRenameInput(msg)
-	case webdavDownloadConfirm, webdavDeleteConfirm:
+	case webdavDownloadConfirm, webdavDeleteConfirm, webdavBatchDeleteConfirm:
 		return m.handleConfirmDialog(msg)
 	case webdavError:
 		if msg.String() == "esc" || msg.String() == "enter" || msg.String() == "q" {
@@ -434,6 +448,31 @@ func (m *webdavFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 			return m, m.busyStatus()
 		}
 		return m.startDeleteConfirm()
+
+	case " ":
+		m.toggleSelectRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "ctrl+a":
+		m.selectAllRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "D":
+		if m.transferring {
+			return m, m.busyStatus()
+		}
+		if m.focusLocal || m.selection.count() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		m.mode = webdavBatchDeleteConfirm
+		return m, nil
+	case "Y":
+		if m.focusLocal || m.selection.count() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		return m, m.startBatchDownload()
 
 	case "n":
 		if m.transferring {
@@ -765,10 +804,102 @@ func (m *webdavFormModel) handleShowInfo() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// --- multi-selection helpers ---
+func (m *webdavFormModel) filteredRemoteNames() []string {
+	rows := m.filteredRemote()
+	names := make([]string, 0, len(rows))
+	for _, e := range rows {
+		names = append(names, e.Name)
+	}
+	return names
+}
+
+func (m *webdavFormModel) toggleSelectRemote() {
+	if m.focusLocal {
+		return
+	}
+	rows := m.filteredRemote()
+	idx := m.remoteTbl.Cursor()
+	if idx < 0 || idx >= len(rows) {
+		return
+	}
+	m.selection.toggle(rows[idx].Name)
+	if idx+1 < len(rows) {
+		m.remoteTbl.SetCursor(idx + 1)
+	}
+}
+
+func (m *webdavFormModel) selectAllRemote() {
+	if m.focusLocal {
+		return
+	}
+	m.selection.selectAll(m.filteredRemoteNames())
+}
+
+func (m *webdavFormModel) selectedRemoteEntries() []webdavclient.RemoteEntry {
+	var out []webdavclient.RemoteEntry
+	for _, e := range m.entries {
+		if m.selection.has(e.Name) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (m *webdavFormModel) startBatchDownload() tea.Cmd {
+	entries := m.selectedRemoteEntries()
+	if len(entries) == 0 {
+		m.setStatus(i18n.T("sftp.batch_none"))
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, e := range entries {
+		job := webdavTransferJob{
+			filename:   e.Name,
+			localPath:  filepath.Join(m.localCwd, e.Name),
+			remotePath: path.Join(m.cwd, e.Name),
+			isUpload:   false,
+		}
+		if m.transferring {
+			m.requestTransfer(job)
+		} else {
+			cmds = append(cmds, m.requestTransfer(job))
+		}
+	}
+	m.setStatus(i18n.T("sftp.batch_download", len(entries)))
+	m.selection.clear()
+	m.updateRemoteRows()
+	return tea.Batch(cmds...)
+}
+
+func (m *webdavFormModel) batchDeleteCmd(entries []webdavclient.RemoteEntry) tea.Cmd {
+	client := m.client
+	cwd := m.cwd
+	return func() tea.Msg {
+		removed, failed := 0, 0
+		for _, e := range entries {
+			if err := client.Delete(path.Join(cwd, e.Name)); err != nil {
+				failed++
+			} else {
+				removed++
+			}
+		}
+		return fileBatchDeleteResultMsg{total: len(entries), removed: removed, failed: failed}
+	}
+}
+
 func (m *webdavFormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "y", "Y", "enter":
+		if m.mode == webdavBatchDeleteConfirm {
+			entries := m.selectedRemoteEntries()
+			m.mode = webdavBrowse
+			m.loading = true
+			m.setStatus(i18n.T("sftp.batch_delete_done", 0, 0))
+			m.selection.clear()
+			return m, m.batchDeleteCmd(entries)
+		}
 		if m.mode == webdavDownloadConfirm {
 			m.mode = webdavBrowse
 			if m.selected != nil {
@@ -1048,11 +1179,12 @@ func (m *webdavFormModel) updateRemoteRows() {
 	m.remoteTbl.SetColumns(cols)
 	var rows []table.Row
 	for _, e := range m.filteredRemote() {
-		name := e.Name
+		mark := m.selection.markPrefix(e.Name)
+		name := mark + e.Name
 		if e.IsDir {
-			name = "📁 " + name
+			name = mark + "📁 " + e.Name
 		} else {
-			name = "📄 " + name
+			name = mark + "📄 " + e.Name
 		}
 		kind := i18n.T("sftp.type_file")
 		if e.IsDir {
@@ -1401,6 +1533,19 @@ func (m *webdavFormModel) renderErrorView() string {
 	return renderFormPage(m.styles, m.width, errStyle.Render(content))
 }
 
+func (m *webdavFormModel) renderBatchDeleteConfirmBox() string {
+	n := m.selection.count()
+	if n == 0 {
+		return ""
+	}
+	return renderConfirmBox(m.styles, m.width,
+		m.styles.ErrorText.Render(i18n.T("delete.title")),
+		i18n.T("sftp.batch_delete_confirm", n),
+		i18n.T("delete.warning"),
+		m.styles.HelpText.Render(i18n.T("delete.help")),
+	)
+}
+
 func (m *webdavFormModel) renderDeleteConfirmBox() string {
 	name, isDir := "", false
 	if m.selected != nil {
@@ -1562,6 +1707,8 @@ func (m *webdavFormModel) View() string {
 	switch m.mode {
 	case webdavDeleteConfirm:
 		return renderConfirmModal(m.width, m.height, m.renderDeleteConfirmBox())
+	case webdavBatchDeleteConfirm:
+		return renderConfirmModal(m.width, m.height, m.renderBatchDeleteConfirmBox())
 	case webdavDownloadConfirm:
 		if box := m.renderDownloadConfirmBox(); box != "" {
 			return renderConfirmModal(m.width, m.height, box)

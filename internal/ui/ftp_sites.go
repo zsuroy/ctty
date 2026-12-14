@@ -432,7 +432,8 @@ func (m *ftpSitesModel) applyFilter() {
 	words := strings.Fields(q)
 	var out []ftpconfig.FTPSite
 	for _, s := range base {
-		hay := strings.ToLower(s.Name + " " + s.Host + " " + s.User + " " + strings.Join(s.Tags, " "))
+		hay := strings.ToLower(s.Name + " " + s.Host + " " + s.User + " " +
+			strconv.Itoa(s.Port) + " " + strings.Join(s.Tags, " "))
 		ok := true
 		for _, w := range words {
 			if !strings.Contains(hay, w) {

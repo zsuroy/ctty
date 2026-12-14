@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **☑️ Multi-select and bulk delete/download in all four remote browsers** — the SSH host list has had `Space`/`Ctrl+A` multi-select and bulk actions for a while, but SFTP/FTP/WebDAV/S3 could only act on one row at a time. In every remote browser, `Space` now toggles a file (and advances the cursor), `Ctrl+A` selects or clears every visible entry, and selected names are marked with `✓`. `D` deletes all selected entries behind one confirmation, and `Y` queues all of them for download through each protocol's existing progress/cancel pipeline. Selection is scoped to the current directory and cleared when you navigate, so a stale name from another folder can never be acted on.
+- **🔍 Site search covers connection fields** — the main SSH list can be searched by user, port, proxy and identity, but the per-protocol site lists only matched a subset of their own fields. Telnet search now also matches port, login user and connect mode; serial matches baud rate, data bits, stop bits, parity, flow control and mode; FTP matches port. Fixed a related bug where the serial filter reused its backing slice and permanently dropped devices from the list after a partial-match search.
+
 - **⌨️ mkdir/rename/password inputs are editable** — the FTP, SFTP, local, WebDAV and S3 browsers hand-rolled a `string` buffer that only appended a backspaced rune, so the caret was stuck at the end. They now share a `bubbles/textinput` line (the same component as the search bar), which means `←`/`→`, `Home`/`End`, `Delete` and `ctrl+w` edit mid-name, an IME paste of several characters is no longer dropped, and a CJK password masks as `*` per display column instead of per byte.
 
 ### Fixed

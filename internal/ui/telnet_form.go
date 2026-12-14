@@ -497,9 +497,9 @@ func (m *telnetFormModel) filterHosts() {
 	}
 	filtered := make([]telnetconfig.TelnetHost, 0, len(base))
 	for _, h := range base {
-		if strings.Contains(strings.ToLower(h.Name), query) ||
-			strings.Contains(strings.ToLower(h.Host), query) ||
-			strings.Contains(strings.ToLower(FormatPlainTags(h.Tags)), query) {
+		hay := strings.ToLower(h.Name + " " + h.Host + " " + h.User + " " +
+			strconv.Itoa(h.Port) + " " + h.Mode + " " + FormatPlainTags(h.Tags))
+		if strings.Contains(hay, query) {
 			filtered = append(filtered, h)
 		}
 	}

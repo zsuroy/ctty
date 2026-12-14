@@ -32,6 +32,7 @@ const (
 	ftpMkdirInput
 	ftpRenameInput
 	ftpDeleteConfirm
+	ftpBatchDeleteConfirm
 	ftpPasswordInput
 	ftpError
 )
@@ -53,6 +54,7 @@ type ftpFormModel struct {
 	entries    []ftpclient.RemoteEntry
 	cwd        string
 	localCwd   string
+	selection  fileSelection
 	mode       ftpMode
 	loading    bool
 	refreshing bool
@@ -247,6 +249,10 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshing = false
 			return m, m.setStatus("Error: " + msg.err.Error())
 		}
+		changedDir := msg.cwd != "" && msg.cwd != m.cwd
+		if changedDir {
+			m.selection.clear()
+		}
 		m.cwd = msg.cwd
 		m.entries = msg.entries
 		sort.Slice(m.entries, func(i, j int) bool {
@@ -307,6 +313,14 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(statusCmd, m.loadDirCmd(m.cwd))
 		}
 		return m, m.setStatus(i18n.T("ftp.mkdir_failed", msg.err))
+
+	case fileBatchDeleteResultMsg:
+		m.loading = false
+		m.mode = ftpBrowse
+		m.selection.clear()
+		statusCmd := m.setStatus(i18n.T("sftp.batch_delete_done", msg.removed, msg.failed))
+		m.loading = true
+		return m, tea.Batch(statusCmd, m.loadDirCmd(m.cwd))
 
 	case ftpDeleteResultMsg:
 		m.loading = false
@@ -376,7 +390,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == ftpRenameInput {
 			return m.handleRenameInput(msg)
 		}
-		if m.mode == ftpDeleteConfirm {
+		if m.mode == ftpDeleteConfirm || m.mode == ftpBatchDeleteConfirm {
 			return m.handleDeleteConfirm(msg)
 		}
 		if m.searchMode {
@@ -508,6 +522,14 @@ func (m *ftpFormModel) handleRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *ftpFormModel) handleDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "Y", "enter":
+		if m.mode == ftpBatchDeleteConfirm {
+			entries := m.selectedRemoteEntries()
+			m.mode = ftpBrowse
+			m.loading = true
+			m.setStatus(i18n.T("sftp.batch_delete_done", 0, 0))
+			m.selection.clear()
+			return m, m.batchDeleteCmd(entries)
+		}
 		m.mode = ftpBrowse
 		if m.localOp {
 			m.localOp = false
@@ -674,6 +696,28 @@ func (m *ftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.handleLocalEnter()
 		}
 		return m.handleRemoteEnter()
+	case " ":
+		m.toggleSelectRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "ctrl+a":
+		m.selectAllRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "D":
+		if m.transferring {
+			return m, m.busyStatus()
+		}
+		if m.focusLocal || m.selection.count() == 0 {
+			return m, m.setStatus(i18n.T("sftp.batch_none"))
+		}
+		m.mode = ftpBatchDeleteConfirm
+		return m, nil
+	case "Y":
+		if m.focusLocal || m.selection.count() == 0 {
+			return m, m.setStatus(i18n.T("sftp.batch_none"))
+		}
+		return m, m.startBatchDownload()
 	case "d":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -1009,11 +1053,12 @@ func (m *ftpFormModel) updateRemoteRows() {
 	m.remoteTbl.SetColumns(cols)
 	var rows []table.Row
 	for _, e := range m.filteredRemote() {
-		name := e.Name
+		mark := m.selection.markPrefix(e.Name)
+		name := mark + e.Name
 		if e.IsDir {
-			name = "📁 " + name
+			name = mark + "📁 " + e.Name
 		} else {
-			name = "📄 " + name
+			name = mark + "📄 " + e.Name
 		}
 		kind := "file"
 		if e.IsDir {
@@ -1215,6 +1260,94 @@ func (m *ftpFormModel) mkdirCmd(name, remotePath string) tea.Cmd {
 	return func() tea.Msg {
 		err := m.client.MakeDir(remotePath)
 		return ftpMkdirResultMsg{name: name, success: err == nil, err: err}
+	}
+}
+
+// --- multi-selection helpers (shared fileSelection state) ---
+func (m *ftpFormModel) filteredRemoteNames() []string {
+	rows := m.filteredRemote()
+	names := make([]string, 0, len(rows))
+	for _, e := range rows {
+		names = append(names, e.Name)
+	}
+	return names
+}
+
+func (m *ftpFormModel) toggleSelectRemote() {
+	if m.focusLocal {
+		return
+	}
+	rows := m.filteredRemote()
+	idx := m.remoteTbl.Cursor()
+	if idx < 0 || idx >= len(rows) {
+		return
+	}
+	m.selection.toggle(rows[idx].Name)
+	if idx+1 < len(rows) {
+		m.remoteTbl.SetCursor(idx + 1)
+	}
+}
+
+func (m *ftpFormModel) selectAllRemote() {
+	if m.focusLocal {
+		return
+	}
+	m.selection.selectAll(m.filteredRemoteNames())
+}
+
+func (m *ftpFormModel) selectedRemoteEntries() []ftpclient.RemoteEntry {
+	var out []ftpclient.RemoteEntry
+	for _, e := range m.entries {
+		if m.selection.has(e.Name) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (m *ftpFormModel) startBatchDownload() tea.Cmd {
+	entries := m.selectedRemoteEntries()
+	if len(entries) == 0 {
+		return m.setStatus(i18n.T("sftp.batch_none"))
+	}
+	var cmds []tea.Cmd
+	for _, e := range entries {
+		job := ftpTransferJob{
+			filename:   e.Name,
+			localPath:  filepath.Join(m.localCwd, e.Name),
+			remotePath: path.Join(m.cwd, e.Name),
+			isUpload:   false,
+		}
+		if m.transferring {
+			m.requestTransfer(job)
+		} else {
+			cmds = append(cmds, m.requestTransfer(job))
+		}
+	}
+	m.setStatus(i18n.T("sftp.batch_download", len(entries)))
+	m.selection.clear()
+	m.updateRemoteRows()
+	return tea.Batch(cmds...)
+}
+
+func (m *ftpFormModel) batchDeleteCmd(entries []ftpclient.RemoteEntry) tea.Cmd {
+	return func() tea.Msg {
+		removed, failed := 0, 0
+		for _, e := range entries {
+			rp := path.Join(m.cwd, e.Name)
+			var err error
+			if e.IsDir {
+				err = m.client.RemoveDirRecur(rp)
+			} else {
+				err = m.client.Delete(rp)
+			}
+			if err != nil {
+				failed++
+			} else {
+				removed++
+			}
+		}
+		return fileBatchDeleteResultMsg{total: len(entries), removed: removed, failed: failed}
 	}
 }
 
@@ -1583,12 +1716,27 @@ func (m *ftpFormModel) View() string {
 	switch m.mode {
 	case ftpDeleteConfirm:
 		return renderConfirmModal(m.width, m.height, m.renderDeleteConfirmBox())
+	case ftpBatchDeleteConfirm:
+		return renderConfirmModal(m.width, m.height, m.renderBatchDeleteConfirmBox())
 	case ftpDownloadConfirm:
 		if box := m.renderDownloadConfirmBox(); box != "" {
 			return renderConfirmModal(m.width, m.height, box)
 		}
 	}
 	return base
+}
+
+func (m *ftpFormModel) renderBatchDeleteConfirmBox() string {
+	n := m.selection.count()
+	if n == 0 {
+		return ""
+	}
+	return renderConfirmBox(m.styles, m.width,
+		m.styles.ErrorText.Render(i18n.T("delete.title")),
+		i18n.T("sftp.batch_delete_confirm", n),
+		i18n.T("delete.warning"),
+		m.styles.HelpText.Render(i18n.T("delete.help")),
+	)
 }
 
 // renderDeleteConfirmBox builds the centered delete confirmation card for

@@ -31,6 +31,7 @@ const (
 	s3MkdirInput
 	s3RenameInput
 	s3DeleteConfirm
+	s3BatchDeleteConfirm
 	s3Error
 )
 
@@ -51,6 +52,7 @@ type s3FormModel struct {
 	entries    []s3client.RemoteEntry
 	cwd        string // remote path: "" (buckets), "bucket", "bucket/prefix"
 	localCwd   string
+	selection  fileSelection
 	mode       s3Mode
 	loading    bool
 	refreshing bool
@@ -266,6 +268,10 @@ func (m *s3FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf("S3 error: %s", msg.err.Error()))
 			return m, nil
 		}
+		changedDir := msg.cwd != "" && msg.cwd != m.cwd
+		if changedDir {
+			m.selection.clear()
+		}
 		m.entries = msg.entries
 		m.cwd = msg.cwd
 		m.sortEntries()
@@ -317,6 +323,14 @@ func (m *s3FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mode = s3Browse
 		m.lineInput.SetValue("")
 		return m, fetchS3EntriesCmd(m.client, m.cwd)
+
+	case fileBatchDeleteResultMsg:
+		m.loading = false
+		m.localOp = false
+		m.mode = s3Browse
+		m.selection.clear()
+		statusCmd := m.setStatus(i18n.T("sftp.batch_delete_done", msg.removed, msg.failed))
+		return m, tea.Batch(statusCmd, fetchS3EntriesCmd(m.client, m.cwd))
 
 	case s3DeleteResultMsg:
 		m.loading = false
@@ -375,7 +389,7 @@ func (m *s3FormModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMkdirInput(msg)
 	case s3RenameInput:
 		return m.handleRenameInput(msg)
-	case s3DeleteConfirm, s3DownloadConfirm:
+	case s3DeleteConfirm, s3DownloadConfirm, s3BatchDeleteConfirm:
 		return m.handleConfirmDialog(msg)
 	case s3Error:
 		if msg.String() == "esc" || msg.String() == "enter" || msg.String() == "q" || msg.String() == "ctrl+c" {
@@ -440,6 +454,31 @@ func (m *s3FormModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.busyStatus()
 		}
 		return m.startDeleteConfirm()
+
+	case " ":
+		m.toggleSelectRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "ctrl+a":
+		m.selectAllRemote()
+		m.updateRemoteRows()
+		return m, nil
+	case "D":
+		if m.transferring {
+			return m, m.busyStatus()
+		}
+		if m.focusLocal || m.selection.count() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		m.mode = s3BatchDeleteConfirm
+		return m, nil
+	case "Y":
+		if m.focusLocal || m.selection.count() == 0 {
+			m.setStatus(i18n.T("sftp.batch_none"))
+			return m, nil
+		}
+		return m, m.startBatchDownload()
 
 	case "n":
 		if m.transferring {
@@ -743,10 +782,111 @@ func (m *s3FormModel) startDeleteConfirm() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// --- multi-selection helpers ---
+func (m *s3FormModel) filteredRemoteNames() []string {
+	rows := m.filteredRemote()
+	names := make([]string, 0, len(rows))
+	for _, e := range rows {
+		names = append(names, e.Name)
+	}
+	return names
+}
+
+func (m *s3FormModel) toggleSelectRemote() {
+	if m.focusLocal {
+		return
+	}
+	rows := m.filteredRemote()
+	idx := m.table.Cursor()
+	if idx < 0 || idx >= len(rows) {
+		return
+	}
+	m.selection.toggle(rows[idx].Name)
+	if idx+1 < len(rows) {
+		m.table.SetCursor(idx + 1)
+	}
+}
+
+func (m *s3FormModel) selectAllRemote() {
+	if m.focusLocal {
+		return
+	}
+	m.selection.selectAll(m.filteredRemoteNames())
+}
+
+func (m *s3FormModel) selectedRemoteEntries() []s3client.RemoteEntry {
+	var out []s3client.RemoteEntry
+	for _, e := range m.entries {
+		if m.selection.has(e.Name) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (m *s3FormModel) startBatchDownload() tea.Cmd {
+	entries := m.selectedRemoteEntries()
+	if len(entries) == 0 {
+		m.setStatus(i18n.T("sftp.batch_none"))
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, e := range entries {
+		job := s3TransferJob{
+			filename:   e.Name,
+			localPath:  filepath.Join(m.localCwd, e.Name),
+			remotePath: path.Join(m.cwd, e.Name),
+			isUpload:   false,
+		}
+		if m.transferring {
+			m.requestTransfer(job)
+		} else {
+			cmds = append(cmds, m.requestTransfer(job))
+		}
+	}
+	m.setStatus(i18n.T("sftp.batch_download", len(entries)))
+	m.selection.clear()
+	m.updateRemoteRows()
+	return tea.Batch(cmds...)
+}
+
+func (m *s3FormModel) batchDeleteCmd(entries []s3client.RemoteEntry) tea.Cmd {
+	client := m.client
+	cwd := m.cwd
+	return func() tea.Msg {
+		removed, failed := 0, 0
+		for _, e := range entries {
+			remoteTarget := path.Join(cwd, e.Name)
+			ctx, cancel := s3ControlCtx()
+			var err error
+			if e.IsDir && cwd != "" {
+				err = client.DeletePrefix(ctx, remoteTarget)
+			} else {
+				err = client.Delete(ctx, remoteTarget)
+			}
+			cancel()
+			if err != nil {
+				failed++
+			} else {
+				removed++
+			}
+		}
+		return fileBatchDeleteResultMsg{total: len(entries), removed: removed, failed: failed}
+	}
+}
+
 func (m *s3FormModel) handleConfirmDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "y", "Y", "enter":
+		if m.mode == s3BatchDeleteConfirm {
+			entries := m.selectedRemoteEntries()
+			m.mode = s3Browse
+			m.loading = true
+			m.setStatus(i18n.T("sftp.batch_delete_done", 0, 0))
+			m.selection.clear()
+			return m, m.batchDeleteCmd(entries)
+		}
 		if m.mode == s3DownloadConfirm {
 			m.mode = s3Browse
 			if m.selected != nil {
@@ -1086,11 +1226,12 @@ func (m *s3FormModel) updateRemoteRows() {
 	m.table.SetColumns(cols)
 	var rows []table.Row
 	for _, e := range m.filteredRemote() {
-		name := e.Name
+		mark := m.selection.markPrefix(e.Name)
+		name := mark + e.Name
 		kind := i18n.T("sftp.type_file")
 		sz := formatSize(e.Size)
 		if e.IsDir {
-			name = "📁 " + name
+			name = mark + "📁 " + e.Name
 			kind = i18n.T("sftp.type_dir")
 			sz = ""
 		} else {
@@ -1449,6 +1590,19 @@ func (m *s3FormModel) renderErrorView() string {
 	return renderFormPage(m.styles, m.width, errStyle.Render(content))
 }
 
+func (m *s3FormModel) renderBatchDeleteConfirmBox() string {
+	n := m.selection.count()
+	if n == 0 {
+		return ""
+	}
+	return renderConfirmBox(m.styles, m.width,
+		m.styles.ErrorText.Render(i18n.T("delete.title")),
+		i18n.T("sftp.batch_delete_confirm", n),
+		i18n.T("delete.warning"),
+		m.styles.HelpText.Render(i18n.T("delete.help")),
+	)
+}
+
 func (m *s3FormModel) renderDeleteConfirmBox() string {
 	name, isDir := "", false
 	if m.selected != nil {
@@ -1606,6 +1760,8 @@ func (m *s3FormModel) View() string {
 	switch m.mode {
 	case s3DeleteConfirm:
 		return renderConfirmModal(m.width, m.height, m.renderDeleteConfirmBox())
+	case s3BatchDeleteConfirm:
+		return renderConfirmModal(m.width, m.height, m.renderBatchDeleteConfirmBox())
 	case s3DownloadConfirm:
 		if box := m.renderDownloadConfirmBox(); box != "" {
 			return renderConfirmModal(m.width, m.height, box)
