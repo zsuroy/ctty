@@ -336,6 +336,20 @@ ctty telnet 10.0.0.5:2001 --monitor # Direct connection, explicit port + assista
 
 Saved devices live in `~/.config/ctty/telnet.json`, separate from your SSH config.
 
+**Quick commands from the shell:** the serial and telnet assistants' `Alt+1..8` slots can be managed without opening the TUI. `ctty quickcmd <serial|telnet>` reads and writes the same JSON the assistant uses, so agents and scripts can provision the bar and the changes appear on the assistant's next launch.
+
+```bash
+ctty quickcmd serial list --format json            # List slots as JSON
+ctty quickcmd telnet add "reboot" "sudo reboot"    # Append a slot
+ctty quickcmd serial add "PING" "01 03 00 00" --hex --at 3
+ctty quickcmd telnet set 9 --label "REBOOT" --hex-mode false
+ctty quickcmd serial rm 5                          # Remove slot 5
+ctty quickcmd telnet export > slots.json           # Back up the table
+ctty quickcmd telnet import slots.json             # Restore / replace the table
+```
+
+Slots are 1-based, matching the `Alt+1..8` keys. Invalid input (empty label, out-of-range slot, malformed hex mode, empty import) is rejected before anything is written.
+
 
 ### SFTP File Transfer
 

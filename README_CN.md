@@ -333,6 +333,20 @@ ctty telnet 10.0.0.5:2001 --monitor # 指定端口直接连接并进入助手
 
 已保存的设备存储在 `~/.config/ctty/telnet.json`，与 SSH 配置分离。
 
+**从命令行管理快捷命令：** 串口与 Telnet 助手的 `Alt+1..8` 快捷位无需打开 TUI 即可管理。`ctty quickcmd <serial|telnet>` 读写助手所用的同一份 JSON，因此脚本和 AI 可以批量配置快捷栏，改动在下次进入助手时生效。
+
+```bash
+ctty quickcmd serial list --format json            # 以 JSON 列出所有快捷位
+ctty quickcmd telnet add "reboot" "sudo reboot"    # 追加一个快捷位
+ctty quickcmd serial add "PING" "01 03 00 00" --hex --at 3
+ctty quickcmd telnet set 9 --label "REBOOT" --hex-mode false
+ctty quickcmd serial rm 5                          # 删除第 5 位
+ctty quickcmd telnet export > slots.json           # 备份整张表
+ctty quickcmd telnet import slots.json             # 恢复 / 替换整张表
+```
+
+快捷位从 1 开始编号，与 `Alt+1..8` 对应。非法输入（空标签、越界序号、错误的 hex 参数、空的导入文件）会在写入前被拒绝。
+
 
 ### SFTP 文件传输
 

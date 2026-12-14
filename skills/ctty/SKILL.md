@@ -20,8 +20,8 @@ the ctty config dir. Agents must drive it **non-interactively**.
 |------|-----------|-------------------|
 | SSH | `search`, `info`, `ping`, `peek`, `add`/`edit` (flags), `exec`, `ctty <alias> -- <cmd>` | `ctty <alias>` shell, port-forward TUI (`f`) |
 | SFTP | `ctty put` / `ctty get` / `ctty scp` + `ctty sftp ls/mkdir/rm/rmdir/rename --format json` | `ctty sftp <alias>` TUI |
-| Telnet | `ctty telnet list\|search\|info --format json` | Interactive session (`Ctrl+]`) |
-| Serial | `ctty serial list/search/info --format json` | Device manager TUI |
+| Telnet | `ctty telnet list\|search\|info --format json`, `ctty quickcmd telnet list/add/set/rm/import/export` | Assistant monitor (`Ctrl+]` in raw mode) |
+| Serial | `ctty serial list/search/info --format json`, `ctty quickcmd serial list/add/set/rm/import/export` | Device manager TUI |
 | FTP | `ctty ftp list/search/info --format json`, `ctty ftp ls/get/put/mkdir/rm/rmdir/rename` | Site manager / dual-pane TUI |
 | WebDAV | `ctty webdav list/search/info --format json`, `ctty webdav ls/get/put/mkdir/rm/rmdir/rename` | Site manager / dual-pane TUI |
 | S3 | `ctty s3 list/search/info --format json`, `ctty s3 ls/get/put/mkdir/rm/rename` | Site manager / dual-pane TUI |
