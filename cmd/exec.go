@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -259,19 +258,7 @@ func runSSHCommand(hostName string, remoteCmd []string) execResult {
 	args = append(args, remoteCmd...)
 
 	sshCmd := exec.Command("ssh", args...)
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
-		}
-	}
-	sshCmd.Env = env
+	sshCmd.Env = credential.BuildSSHEnv(hostName, configFile, false)
 
 	var stdout, stderr bytes.Buffer
 	sshCmd.Stdout = &stdout

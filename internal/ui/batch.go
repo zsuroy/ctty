@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/zsuroy/ctty/internal/config"
+	"github.com/zsuroy/ctty/internal/credential"
 	"github.com/zsuroy/ctty/internal/i18n"
 )
 
@@ -73,7 +74,7 @@ func batchExecCmd(hosts []config.SSHHost, configFile, command string) tea.Cmd {
 				args = append(args, targetHost, command)
 
 				cmd := exec.CommandContext(ctx, "ssh", args...)
-				cmd.Env = buildSSHEnv(target.Name)
+				cmd.Env = credential.BuildSSHEnv(target.Name, configFile, false)
 				out, err := cmd.CombinedOutput()
 
 				results[idx] = BatchResult{

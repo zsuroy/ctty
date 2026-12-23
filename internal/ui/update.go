@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -499,17 +498,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				sshArgs = append(sshArgs, msg.sshArgs...)
 				sshCmd := exec.Command("ssh", sshArgs...)
 
-				// Inject SSH_ASKPASS env so saved passwords work like direct connect.
-				hostName := ""
-				if m.portForwardForm != nil {
-					hostName = m.portForwardForm.hostName
-				}
-				if hostName == "" && len(msg.sshArgs) > 0 {
-					hostName = msg.sshArgs[len(msg.sshArgs)-1]
-				}
-				if hostName != "" {
-					sshCmd.Env = buildSSHEnv(hostName)
-				}
+				sshCmd.Env = credential.BuildSSHEnv(msg.sshArgs[len(msg.sshArgs)-1], m.configFile, true)
 
 				// Record the connection in history
 				if m.historyManager != nil && m.portForwardForm != nil {
@@ -1007,7 +996,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", msg.hostName, msg.command)
 		}
-		sshCmd.Env = buildSSHEnv(msg.hostName)
+		sshCmd.Env = credential.BuildSSHEnv(msg.hostName, m.configFile, true)
 		return m, execProcess(sshCmd, func(err error) tea.Msg {
 			return tea.Quit()
 		})
@@ -1382,7 +1371,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				} else {
 					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", targetHost.Name)
 				}
-				sshCmd.Env = buildSSHEnv(targetHost.Name)
+				sshCmd.Env = credential.BuildSSHEnv(targetHost.Name, m.configFile, true)
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
 				})
@@ -1557,8 +1546,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", hostName)
 				}
 
-				// Set up SSH_ASKPASS for zero-touch auto-login with saved passwords
-				sshCmd.Env = buildSSHEnv(hostName)
+				sshCmd.Env = credential.BuildSSHEnv(hostName, m.configFile, true)
 
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
@@ -2053,23 +2041,4 @@ func (m *Model) reloadHosts() error {
 
 	m.updateTableRows()
 	return nil
-}
-
-// buildSSHEnv constructs the environment for the SSH command, injecting
-// SSH_ASKPASS variables when a saved password exists for the host.
-// This mirrors the CLI logic in cmd/root.go connectToHost.
-func buildSSHEnv(hostName string) []string {
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
-		}
-	}
-	return env
 }
