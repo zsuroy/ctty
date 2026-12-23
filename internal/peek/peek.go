@@ -187,7 +187,6 @@ func FetchHostStats(ctx context.Context, host config.SSHHost, configFile string,
 	args = append(args,
 		"-o", fmt.Sprintf("ConnectTimeout=%d", timeoutSec),
 		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "BatchMode=yes",
 	)
 
 	target := host.Name
