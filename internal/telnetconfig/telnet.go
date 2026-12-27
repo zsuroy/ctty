@@ -82,8 +82,7 @@ func Load() ([]TelnetHost, error) {
 	return cfg.Hosts, nil
 }
 
-// Save writes telnet hosts to disk atomically (temp file + rename),
-// creating the directory if needed.
+// Save writes telnet hosts to disk atomically, creating the directory if needed.
 func Save(hosts []TelnetHost) error {
 	dir, err := getConfigDir()
 	if err != nil {
@@ -110,11 +109,7 @@ func Save(hosts []TelnetHost) error {
 		return err
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Add appends a new telnet host and saves.
@@ -125,7 +120,11 @@ func Add(host TelnetHost) error {
 	}
 	hosts, err := Load()
 	if err != nil {
-		hosts = nil
+		// Load only errors on a genuinely unreadable/corrupt file (a missing
+		// file is an empty list). Continuing with hosts=nil would save a
+		// fresh one-host list and silently destroy every saved host, so fail
+		// closed and leave the file untouched for the user to recover.
+		return fmt.Errorf("load telnet hosts before add: %w", err)
 	}
 	for _, h := range hosts {
 		if h.Name == host.Name {
@@ -205,19 +204,13 @@ func DefaultHost() TelnetHost {
 
 // normalize applies defaults and trims whitespace in place. A host
 // value carrying a ":port" suffix (e.g. pasted "10.0.0.5:2001") is
-// split; bare IPv6 literals are left intact.
+// split; bare IPv6 literals are left intact and bracketed IPv6 literals
+// ("[::1]", "[::1]:2001") are unwrapped to the bare address.
 func (h *TelnetHost) normalize() {
 	h.Name = strings.TrimSpace(h.Name)
 	h.Host = strings.TrimSpace(h.Host)
 	h.User = strings.TrimSpace(h.User)
-	if !strings.HasPrefix(h.Host, "[") && strings.Count(h.Host, ":") == 1 {
-		if idx := strings.LastIndex(h.Host, ":"); idx > 0 {
-			if n, err := strconv.Atoi(h.Host[idx+1:]); err == nil && n > 0 && n <= 65535 {
-				h.Host = h.Host[:idx]
-				h.Port = n
-			}
-		}
-	}
+	h.Host, h.Port = splitHostPortSuffix(h.Host, h.Port)
 	if h.Port <= 0 || h.Port > 65535 {
 		h.Port = DefaultPort
 	}
@@ -234,4 +227,44 @@ func (h *TelnetHost) normalize() {
 // Addr returns "host:port" suitable for net.Dial.
 func (h TelnetHost) Addr() string {
 	return net.JoinHostPort(h.Host, strconv.Itoa(h.Port))
+}
+
+// splitHostPortSuffix applies the "host:port" shorthand to a user-entered
+// address, returning the address to store and the port to dial.
+//
+// A bracketed IPv6 literal ("[::1]", "[fe80::1%eth0]:2001") is unwrapped to
+// its bare address. Addr() builds the dial target with net.JoinHostPort,
+// which adds its own brackets, so keeping them here produced the invalid
+// "[[::1]]:23" and a pasted ":port" after "]" was never extracted. Brackets
+// around anything without a colon are left untouched (not an IPv6 literal),
+// and an unparseable ":port" suffix leaves the host exactly as typed.
+func splitHostPortSuffix(host string, port int) (string, int) {
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return host, port
+		}
+		bare := host[1:end]
+		if !strings.Contains(bare, ":") {
+			return host, port
+		}
+		rest := host[end+1:]
+		if rest == "" {
+			return bare, port
+		}
+		if strings.HasPrefix(rest, ":") {
+			if n, err := strconv.Atoi(rest[1:]); err == nil && n > 0 && n <= 65535 {
+				return bare, n
+			}
+		}
+		return host, port
+	}
+	if strings.Count(host, ":") == 1 {
+		if idx := strings.LastIndex(host, ":"); idx > 0 {
+			if n, err := strconv.Atoi(host[idx+1:]); err == nil && n > 0 && n <= 65535 {
+				return host[:idx], n
+			}
+		}
+	}
+	return host, port
 }

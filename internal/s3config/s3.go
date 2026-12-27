@@ -76,7 +76,7 @@ func Load() ([]S3Site, error) {
 	return cfg.Sites, nil
 }
 
-// Save writes S3 sites atomically (temp + rename), creating the directory.
+// Save writes S3 sites atomically, creating the directory.
 func Save(sites []S3Site) error {
 	dir, err := getConfigDir()
 	if err != nil {
@@ -103,11 +103,7 @@ func Save(sites []S3Site) error {
 		return err
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Add appends a new S3 site and saves.
@@ -118,7 +114,10 @@ func Add(site S3Site) error {
 	}
 	sites, err := Load()
 	if err != nil {
-		sites = nil
+		// Never silently overwrite an unreadable config with a fresh one-site
+		// list — that destroys every site the user had saved. Load already
+		// treats a missing file as an empty list, so any error here is real.
+		return fmt.Errorf("load s3 sites before add: %w", err)
 	}
 	for _, s := range sites {
 		if s.Name == site.Name {

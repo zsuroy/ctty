@@ -39,11 +39,13 @@ func ResolveMode(override, deviceMode, globalMode string) string {
 	if m := NormalizeMode(deviceMode); m != ModeInherit {
 		return m
 	}
-	switch strings.ToLower(strings.TrimSpace(globalMode)) {
-	case ModeAssistant:
-		return ModeAssistant
-	case ModeRaw:
-		return ModeRaw
+	// The global setting comes from a hand-editable appconfig.json, so it must
+	// accept the same aliases as the override and per-host mode. A raw switch
+	// on "assistant"/"raw" silently ignored documented aliases ("terminal",
+	// "monitor", ...) and opened the wrong view. "auto"/empty/unknown all
+	// normalise to ModeInherit and fall through to the built-in default.
+	if m := NormalizeMode(globalMode); m != ModeInherit {
+		return m
 	}
 	return ModeAssistant
 }

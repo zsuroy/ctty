@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
+	"github.com/zsuroy/ctty/internal/credential"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -195,9 +196,34 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 
 // pingWithExternalCommand pings a host using the external SSH command
 func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.SSHHost, start time.Time) *HostPingResult {
-	// Construct the SSH command
+	// Bound the whole external command by the manager's timeout. ConnectTimeout
+	// only limits the TCP-connect phase: a jump host that accepts the connection
+	// but never completes the SSH handshake (or a tarpit running the remote
+	// command) would otherwise hang forever, because the CLI passes a
+	// deadline-free context.Background(). This mirrors the wall-clock deadline
+	// the pure-Go path applies to its handshake.
+	pingCtx := ctx
+	if pm.timeout > 0 {
+		var cancel context.CancelFunc
+		pingCtx, cancel = context.WithTimeout(ctx, pm.timeout)
+		defer cancel()
+	}
+
+	// AskpassEnv strips any SSH_ASKPASS/SSH_ASKPASS_REQUIRE/CTTY_ASKPASS_TOKEN
+	// inherited from the shell before installing ctty's built-in helper for a
+	// host with a saved password. Without it, a desktop keyring helper or an
+	// exported SSH_ASKPASS_REQUIRE=never could take over the child process.
+	env := credential.AskpassEnv(os.Environ(), host.Name)
+
+	// Construct the SSH command. Put the auth options before -F so they win
+	// over any BatchMode yes in the user's config file (OpenSSH uses the
+	// first-obtained value for an option). Hosts without a saved password keep
+	// BatchMode=yes so ping stays non-interactive; hosts with one relax it to
+	// let ctty's askpass answer the single password prompt, just like exec and
+	// peek.
 	// ssh -q -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=5 host exit
-	args := []string{"-q", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no"}
+	args := append([]string{"-q"}, credential.SSHAuthOptions(env)...)
+	args = append(args, "-o", "StrictHostKeyChecking=no")
 
 	// Set timeout matching the manager's timeout
 	// Convert duration to seconds (rounding up to ensure we don't timeout too early in the command)
@@ -212,12 +238,14 @@ func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.
 		args = append(args, "-F", pm.configFile)
 	}
 
-	// Add the host name and the command to run (exit)
-	args = append(args, host.Name, "exit")
+	// Add the host name and the command to run (exit). '--' ends option
+	// parsing so a legacy/imported alias starting with '-' cannot inject flags.
+	args = append(args, "--", host.Name, "exit")
 
-	// Create command with context for timeout cancellation
-	// Note: We used pm.timeout for the ssh command option, but we also respect the context deadline
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	// Create command with the wall-clock-bounded context. A deadline/cancellation
+	// kills the process and yields a non-nil error, which is reported Offline.
+	cmd := exec.CommandContext(pingCtx, "ssh", args...)
+	cmd.Env = env
 
 	// Run the command
 	err := cmd.Run()

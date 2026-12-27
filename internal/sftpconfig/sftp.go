@@ -90,7 +90,7 @@ var runSSHG = func(hostName, configFile string) ([]byte, error) {
 	if configFile != "" {
 		args = append(args, "-F", configFile)
 	}
-	args = append(args, hostName)
+	args = append(args, "--", hostName)
 	return exec.Command("ssh", args...).Output()
 }
 
@@ -1822,6 +1822,17 @@ func (c *SFTPClient) DownloadWithProgressCtx(ctx context.Context, remotePath, lo
 	if err := localFile.Close(); err != nil {
 		return fmt.Errorf("failed to flush local file: %w", err)
 	}
+	// The remote Stat size is an independent figure from the read stream: a
+	// file that shrank mid-transfer (or a server that closed early with a
+	// clean EOF) would otherwise be committed as a complete file. Every other
+	// download path (FTP/S3/WebDAV) verifies the byte count before renaming;
+	// do the same here. totalSize came from remoteFile.Stat(), not from the
+	// stream, so a proxy/server cannot make a truncated body agree with it.
+	// The deferred cleanup removes the staged file when committed is still
+	// false, so a short read never leaves anything at the destination.
+	if downloaded != totalSize {
+		return fmt.Errorf("sftp download incomplete: got %d bytes, expected %d", downloaded, totalSize)
+	}
 	// Metadata is best-effort; data integrity takes priority.
 	if mode := stat.Mode().Perm(); mode != 0 {
 		_ = os.Chmod(tmpPath, mode)
@@ -1914,13 +1925,21 @@ func (c *SFTPClient) UploadWithProgressCtx(ctx context.Context, localPath, remot
 		_ = sc.Chtimes(tmpRemote, mtime, mtime)
 	}
 	if err := sc.Rename(tmpRemote, remotePath); err != nil {
-		// Some servers refuse to replace an existing target on rename.
-		if rmErr := sc.Remove(remotePath); rmErr == nil {
-			err = sc.Rename(tmpRemote, remotePath)
+		// Some servers refuse to replace an existing target on rename. Move
+		// the existing target aside so it can be restored if the replacement
+		// rename fails, instead of deleting it outright and losing the old file.
+		bakRemote := fmt.Sprintf("%s.ctty-bak-%d-%d", remotePath, os.Getpid(), time.Now().UnixNano())
+		if mvErr := sc.Rename(remotePath, bakRemote); mvErr != nil {
+			return fmt.Errorf("failed to replace remote file %s: %w (move existing target aside: %v)", remotePath, err, mvErr)
 		}
-		if err != nil {
-			return fmt.Errorf("failed to replace remote file %s: %w", remotePath, err)
+		if renameErr := sc.Rename(tmpRemote, remotePath); renameErr != nil {
+			if restoreErr := sc.Rename(bakRemote, remotePath); restoreErr != nil {
+				return fmt.Errorf("failed to replace remote file %s: %w (and could not restore backup %s: %v)", remotePath, renameErr, bakRemote, restoreErr)
+			}
+			return fmt.Errorf("failed to replace remote file %s: %w (original target preserved)", remotePath, renameErr)
 		}
+		// Only drop the backup once the replacement is in place.
+		_ = sc.Remove(bakRemote)
 	}
 	committed = true
 	return nil

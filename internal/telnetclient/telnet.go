@@ -64,6 +64,10 @@ const (
 // ConnectTimeout bounds the TCP dial when connecting interactively.
 const ConnectTimeout = 10 * time.Second
 
+// makeRawFn switches stdin into raw mode. It is a variable so tests can drive
+// Bridge.Run without owning a real terminal.
+var makeRawFn = rawterm.MakeRaw
+
 // Dial opens a TCP connection to addr ("host:port").
 func Dial(addr string) (net.Conn, error) {
 	return net.DialTimeout("tcp", addr, ConnectTimeout)
@@ -129,7 +133,7 @@ func (b *Bridge) Run(stdin io.Reader, stdout, stderr io.Writer) error {
 		stderr = os.Stderr
 	}
 
-	oldState, err := rawterm.MakeRaw()
+	oldState, err := makeRawFn()
 	if err != nil {
 		return fmt.Errorf("setting raw mode: %w", err)
 	}
@@ -140,28 +144,47 @@ func (b *Bridge) Run(stdin io.Reader, stdout, stderr io.Writer) error {
 	defer signal.Stop(sigCh)
 
 	done := make(chan struct{}, 2)
+	stdinDone := make(chan struct{})
+	var stopOnce sync.Once
+	// stop terminates both pumps: it wakes the network Read with an immediate
+	// deadline and, where stdin supports deadlines (a terminal fd on Unix),
+	// wakes its blocked Read too. Previously only the stdin side called
+	// SetReadDeadline on conn, so a remote disconnect or SIGINT left the stdin
+	// goroutine blocked forever — competing with the resumed TUI for input.
+	stop := func() {
+		stopOnce.Do(func() {
+			b.exit.Store(true)
+			_ = b.conn.SetReadDeadline(time.Now())
+			if ds, ok := stdin.(interface{ SetReadDeadline(time.Time) error }); ok {
+				_ = ds.SetReadDeadline(time.Now())
+			}
+		})
+	}
+	clearStdinDeadline := func() {
+		if ds, ok := stdin.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = ds.SetReadDeadline(time.Time{})
+		}
+	}
 
 	// stdin -> network. The writer loop owns all writes to conn.
 	go func() {
+		defer func() {
+			stop()
+			close(stdinDone)
+			done <- struct{}{}
+		}()
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := stdin.Read(buf)
 			if n > 0 {
 				if b.containsDisconnect(buf[:n]) || b.exit.Load() {
-					b.exit.Store(true)
-					_ = b.conn.SetReadDeadline(time.Now())
-					done <- struct{}{}
 					return
 				}
 				if _, werr := b.session.Write(buf[:n]); werr != nil {
-					b.exit.Store(true)
-					done <- struct{}{}
 					return
 				}
 			}
 			if rerr != nil {
-				b.exit.Store(true)
-				done <- struct{}{}
 				return
 			}
 		}
@@ -169,7 +192,10 @@ func (b *Bridge) Run(stdin io.Reader, stdout, stderr io.Writer) error {
 
 	// network -> stdout, with inline IAC handling.
 	go func() {
-		defer func() { done <- struct{}{} }()
+		defer func() {
+			stop()
+			done <- struct{}{}
+		}()
 		buf := make([]byte, 8192)
 		for !b.exit.Load() {
 			n, err := b.conn.Read(buf)
@@ -194,6 +220,16 @@ func (b *Bridge) Run(stdin io.Reader, stdout, stderr io.Writer) error {
 	case <-done:
 	case <-sigCh:
 	}
+	stop()
+
+	// Let the stdin pump notice its deadline and release the terminal before
+	// clearing it and handing stdin back to the caller (e.g. the resumed TUI).
+	// Windows console handles cannot be interrupted this way, so cap the wait.
+	select {
+	case <-stdinDone:
+	case <-time.After(50 * time.Millisecond):
+	}
+	clearStdinDeadline()
 
 	fmt.Fprintln(stderr, "\nDisconnected.")
 	return nil

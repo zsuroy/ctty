@@ -8,7 +8,9 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"go.bug.st/serial"
 )
@@ -93,18 +95,47 @@ func (c *serialExecCommand) Run() error {
 	defer restoreStdinFn(oldState)
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
 	errCh := make(chan error, 2)
+	stdinDone := make(chan struct{})
+	var stopOnce sync.Once
+	var stopped atomic.Bool
+	// stop terminates both pumps: it closes the port and, where stdin
+	// supports deadlines (a terminal fd on Unix), wakes its blocked Read
+	// too. Previously only the stdin path closed the port, so a device
+	// disconnect or signal left the stdin goroutine blocked forever —
+	// competing with the resumed TUI for terminal input.
+	stop := func() {
+		stopOnce.Do(func() {
+			stopped.Store(true)
+			closePort()
+			if ds, ok := in.(interface{ SetReadDeadline(time.Time) error }); ok {
+				_ = ds.SetReadDeadline(time.Now())
+			}
+		})
+	}
+	clearStdinDeadline := func() {
+		if ds, ok := in.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = ds.SetReadDeadline(time.Time{})
+		}
+	}
 
 	go func() {
+		defer func() {
+			stop()
+			close(stdinDone)
+		}()
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := in.Read(buf)
+			if stopped.Load() {
+				errCh <- nil
+				return
+			}
 			if n > 0 {
 				if containsDisconnect(buf[:n]) {
-					closePort()
 					errCh <- nil
 					return
 				}
@@ -137,6 +168,7 @@ func (c *serialExecCommand) Run() error {
 	}()
 
 	go func() {
+		defer stop()
 		_, err := io.Copy(out, port)
 		if err != nil && isPortClosed(err) {
 			err = nil
@@ -144,17 +176,24 @@ func (c *serialExecCommand) Run() error {
 		errCh <- err
 	}()
 
+	var runErr error
 	select {
 	case err := <-errCh:
-		closePort()
-		if err != nil {
-			return err
-		}
+		runErr = err
 	case <-sigCh:
-		closePort()
 	}
+	stop()
 
-	return nil
+	// Let the stdin pump notice its deadline and release the terminal before
+	// clearing it and handing stdin back to the caller (e.g. the resumed TUI).
+	// Windows console handles cannot be interrupted this way, so cap the wait.
+	select {
+	case <-stdinDone:
+	case <-time.After(50 * time.Millisecond):
+	}
+	clearStdinDeadline()
+
+	return runErr
 }
 
 func isPortClosed(err error) bool {

@@ -126,9 +126,25 @@ func (c *Client) DownloadWithProgressCtx(ctx context.Context, remotePath, localP
 		return err
 	}
 
-	tmp := localPath + ".ctty.tmp"
-	f, err := os.Create(tmp)
+	// Stage into a unique sibling file instead of the fixed
+	// "<dest>.ctty.tmp" name. A fixed name truncates and renames away any
+	// pre-existing file that happens to sit at that predictable path, and
+	// two parallel downloads to the same destination would share one
+	// staging file and corrupt each other. CreateTemp always uses 0600, so
+	// restore the destination's mode (or 0644 for a new file) before the
+	// staged bytes are published.
+	f, err := os.CreateTemp(dir, "."+filepath.Base(localPath)+".ctty-*")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	mode := os.FileMode(0644)
+	if st, statErr := os.Stat(localPath); statErr == nil && !st.IsDir() {
+		mode = st.Mode().Perm()
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 
@@ -226,10 +242,24 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, remotePat
 		onProgress: onProgress,
 	}
 
+	// Stage the upload at a unique sibling path and MOVE it over the target
+	// only after the PUT finishes. A direct PUT truncates any existing good
+	// copy as soon as the body starts, so a canceled or failed upload would
+	// otherwise leave a partial file where a working one used to be.
+	tmpPath := fmt.Sprintf("%s.ctty-%d-%d.tmp", remotePath, os.Getpid(), time.Now().UnixNano())
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return c.c.WriteStreamWithLength(remotePath, pr, total, 0644)
+	if err := c.c.WriteStreamWithLength(tmpPath, pr, total, 0644); err != nil {
+		_ = c.c.Remove(tmpPath)
+		return fmt.Errorf("webdav upload %s: %w", remotePath, err)
+	}
+	if err := c.c.Rename(tmpPath, remotePath, true); err != nil {
+		_ = c.c.Remove(tmpPath)
+		return fmt.Errorf("webdav replace %s: %w", remotePath, err)
+	}
+	return nil
 }
 
 // Mkdir creates a directory at remotePath.
