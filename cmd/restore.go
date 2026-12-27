@@ -39,7 +39,7 @@ Examples:
 
 func runRestore(cmd *cobra.Command, args []string) {
 	backupFile := args[0]
-	isJSON := restoreJSON || strings.ToLower(restoreFormat) == "json"
+	isJSON := normalizeOutputFormat(restoreFormat, restoreJSON) == "json"
 
 	res, err := backup.RestoreBackup(backup.RestoreOptions{
 		BackupFile: backupFile,
@@ -106,4 +106,5 @@ func init() {
 	restoreCmd.Flags().BoolVar(&restoreSSH, "restore-ssh", false, "Restore OpenSSH config if present in the backup")
 	restoreCmd.Flags().StringVar(&restoreFormat, "format", "", "Output format: table (default) or json")
 	restoreCmd.Flags().BoolVar(&restoreJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerFormatCompletion(restoreCmd, "table", "json")
 }

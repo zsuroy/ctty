@@ -54,9 +54,6 @@ Examples:
   ctty peek web1 web2 --json
   ctty peek --tags prod --concurrency 4
   ctty peek --all --timeout 5s`,
-	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return RootCmd.ValidArgsFunction(cmd, args, toComplete)
-	},
 	Run: runPeek,
 }
 
@@ -75,7 +72,7 @@ func runPeek(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
-	isJSON := peekJSON || strings.ToLower(peekFormat) == "json"
+	isJSON := normalizeOutputFormat(peekFormat, peekJSON) == "json"
 
 	// Map hosts by name for lookup
 	hostMap := make(map[string]config.SSHHost, len(hosts))
@@ -247,4 +244,5 @@ func init() {
 	peekCmd.Flags().BoolVar(&peekJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	peekCmd.Flags().DurationVar(&peekTimeout, "timeout", 7*time.Second, "Timeout for probing each host")
 	peekCmd.Flags().IntVar(&peekConcurrency, "concurrency", 8, "Max parallel SSH probes")
+	registerMultiHostCompletion(peekCmd)
 }

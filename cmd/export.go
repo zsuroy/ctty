@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/zsuroy/ctty/internal/backup"
@@ -18,7 +17,7 @@ var (
 var exportCmd = &cobra.Command{
 	Use:   "export [--format json|ssh] [--tags tag1,tag2]",
 	Short: "Export hosts and connections to JSON or OpenSSH format",
-	Long: `Export ctty connection profiles (SSH, FTP, WebDAV, Serial, Telnet) into a structured JSON
+	Long: `Export ctty connection profiles (SSH, FTP, S3, WebDAV, Serial, Telnet) into a structured JSON
 or standard OpenSSH configuration format.
 
 Examples:
@@ -32,8 +31,8 @@ Examples:
 func runExport(cmd *cobra.Command, args []string) {
 	backup.AppVersion = AppVersion
 
-	format := strings.ToLower(exportFormat)
-	if exportJSON || format == "" {
+	format := normalizeOutputFormat(exportFormat, exportJSON)
+	if format == "" {
 		format = "json"
 	}
 
@@ -57,4 +56,5 @@ func init() {
 	exportCmd.Flags().StringVar(&exportFormat, "format", "json", "Export format: json or ssh")
 	exportCmd.Flags().StringVar(&exportTags, "tags", "", "Filter exported hosts by comma-separated tags")
 	exportCmd.Flags().BoolVar(&exportJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerFormatCompletion(exportCmd, "json", "ssh")
 }

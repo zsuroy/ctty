@@ -16,7 +16,10 @@ import (
 	"github.com/zsuroy/ctty/internal/ui"
 )
 
-var ftpFormat string
+var (
+	ftpFormat string
+	ftpJSON   bool
+)
 
 // ftpCmd opens the FTP site manager / dual-pane browser, or queries saved sites.
 //
@@ -178,7 +181,7 @@ func runFTPSearch(query string) {
 func runFTPInfo(name string) {
 	site, ok := ftpconfig.Find(name)
 	if !ok {
-		if ftpFormat == "json" {
+		if normalizeOutputFormat(ftpFormat, ftpJSON) == "json" {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
 				"ok": false, "error": "NOT_FOUND", "name": name,
 			})
@@ -187,7 +190,7 @@ func runFTPInfo(name string) {
 		}
 		os.Exit(2)
 	}
-	if ftpFormat == "json" {
+	if normalizeOutputFormat(ftpFormat, ftpJSON) == "json" {
 		_ = json.NewEncoder(os.Stdout).Encode(site)
 		return
 	}
@@ -201,7 +204,7 @@ func runFTPInfo(name string) {
 }
 
 func outputFTPSites(sites []ftpconfig.FTPSite) {
-	if ftpFormat == "json" {
+	if normalizeOutputFormat(ftpFormat, ftpJSON) == "json" {
 		if sites == nil {
 			sites = []ftpconfig.FTPSite{}
 		}
@@ -228,6 +231,21 @@ func outputFTPSites(sites []ftpconfig.FTPSite) {
 }
 
 // --- headless FTP operations ---
+
+// ftpTransferClient is the subset of *ftpclient.Client used by get/put.
+// Keeping it behind an interface makes CLI path normalization testable
+// without a live FTP server.
+type ftpTransferClient interface {
+	IsRemoteDir(string) (bool, error)
+	UploadPath(context.Context, string, string, ftpclient.ProgressFunc) error
+	DownloadPath(context.Context, string, string, ftpclient.ProgressFunc) error
+	Close() error
+}
+
+var connectFTPTransferClient = func(siteName string) (ftpTransferClient, error) {
+	client, _ := connectFTPClient(siteName)
+	return client, nil
+}
 
 func connectFTPClient(siteName string) (*ftpclient.Client, ftpconfig.FTPSite) {
 	site, ok := ftpconfig.Find(siteName)
@@ -260,7 +278,10 @@ func ftpFinishProgress() {
 
 // Subcommands
 
-var ftpLsFormat string
+var (
+	ftpLsFormat string
+	ftpLsJSON   bool
+)
 
 var ftpLsCmd = &cobra.Command{
 	Use:   "ls <site> [remotePath]",
@@ -285,7 +306,7 @@ Example:
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		if ftpLsFormat == "json" {
+		if normalizeOutputFormat(ftpLsFormat, ftpLsJSON) == "json" {
 			if entries == nil {
 				entries = []ftpclient.RemoteEntry{}
 			}
@@ -414,13 +435,23 @@ func ftpSiteCompletionFirstArg(cmd *cobra.Command, args []string, toComplete str
 }
 
 func runFTPGet(siteName, remotePath, localPath string) {
-	client, _ := connectFTPClient(siteName)
+	client, err := connectFTPTransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	// Mirror SFTP get path handling: if remote is file and local ends with slash, join basename.
 	isDir, err := client.IsRemoteDir(remotePath)
 	if err == nil && isDir {
-		localPath = strings.TrimRight(localPath, string(os.PathSeparator))
+		// Clean instead of TrimRight: trimming "/" (or "C:\") reduced a root
+		// directory to "" (or "C:", the current directory on that drive), so
+		// downloading a directory to the root failed or wrote to the wrong
+		// place. filepath.Clean preserves the platform's root path.
+		if localPath != "" {
+			localPath = filepath.Clean(localPath)
+		}
 	} else if strings.HasSuffix(localPath, "/") || strings.HasSuffix(localPath, string(os.PathSeparator)) {
 		localPath = filepath.Join(localPath, path.Base(remotePath))
 	}
@@ -437,7 +468,11 @@ func runFTPGet(siteName, remotePath, localPath string) {
 }
 
 func runFTPPut(siteName, localPath, remotePath string) {
-	client, _ := connectFTPClient(siteName)
+	client, err := connectFTPTransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	info, err := os.Stat(localPath)
@@ -446,7 +481,12 @@ func runFTPPut(siteName, localPath, remotePath string) {
 		os.Exit(1)
 	}
 	if info.IsDir() {
-		remotePath = strings.TrimRight(remotePath, "/")
+		// Clean instead of TrimRight: trimming "/" left an empty remote path,
+		// so uploading a directory to "/" silently landed in the site's home
+		// directory instead of the filesystem root. path.Clean preserves "/".
+		if remotePath != "" {
+			remotePath = path.Clean(remotePath)
+		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		remotePath = path.Join(remotePath, filepath.Base(localPath))
 	}
@@ -465,7 +505,11 @@ func runFTPPut(siteName, localPath, remotePath string) {
 func init() {
 	RootCmd.AddCommand(ftpCmd)
 	ftpCmd.Flags().StringVar(&ftpFormat, "format", "", "Output format: json (for list/search/info)")
+	ftpCmd.Flags().BoolVar(&ftpJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	ftpLsCmd.Flags().StringVar(&ftpLsFormat, "format", "", "Output format: json (for ls)")
+	ftpLsCmd.Flags().BoolVar(&ftpLsJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(ftpCmd)
+	registerJSONFormatCompletion(ftpLsCmd)
 	ftpCmd.AddCommand(ftpLsCmd)
 	ftpCmd.AddCommand(ftpGetCmd)
 	ftpCmd.AddCommand(ftpPutCmd)

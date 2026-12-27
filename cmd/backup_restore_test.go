@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,16 @@ func TestBackupAndRestoreFlags(t *testing.T) {
 	for _, f := range []string{"format", "tags", "json"} {
 		if eFlags.Lookup(f) == nil {
 			t.Errorf("expected export flag --%s", f)
+		}
+	}
+}
+
+func TestExportHelpListsAllConnectionTypes(t *testing.T) {
+	// The export help enumerates every connection type it supports. S3 sites
+	// must be listed alongside the others; JSON export includes them too.
+	for _, name := range []string{"SSH", "FTP", "S3", "WebDAV", "Serial", "Telnet"} {
+		if !strings.Contains(exportCmd.Long, name) {
+			t.Errorf("export help does not mention %q: %s", name, exportCmd.Long)
 		}
 	}
 }

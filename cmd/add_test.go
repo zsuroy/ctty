@@ -3,8 +3,6 @@ package cmd
 import (
 	"bytes"
 	"testing"
-
-	"github.com/spf13/cobra"
 )
 
 func TestAddCommand(t *testing.T) {
@@ -50,19 +48,14 @@ func TestAddCommandRegistration(t *testing.T) {
 }
 
 func TestAddCommandHelp(t *testing.T) {
-	// Test help output
-	cmd := &cobra.Command{}
-	cmd.AddCommand(addCmd)
-
+	// Render this command's help directly. Attaching the shared addCmd to a
+	// throwaway root (as this test used to do) reassigns its parent and leaves
+	// RootCmd-driven __complete unable to resolve `add` for later tests.
 	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetArgs([]string{"add", "--help"})
+	addCmd.SetOut(buf)
+	defer addCmd.SetOut(nil)
 
-	// This should not return an error for help
-	err := cmd.Execute()
-	if err != nil {
-		t.Errorf("Expected no error for help command, got %v", err)
-	}
+	addCmd.Help()
 
 	output := buf.String()
 	if !contains(output, "Add a new SSH host configuration") {

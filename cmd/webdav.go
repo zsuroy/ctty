@@ -16,7 +16,10 @@ import (
 	"github.com/zsuroy/ctty/internal/webdavconfig"
 )
 
-var webdavFormat string
+var (
+	webdavFormat string
+	webdavJSON   bool
+)
 
 // webdavCmd opens the WebDAV site manager / dual-pane browser, or queries saved sites.
 //
@@ -176,7 +179,7 @@ func runWebDAVSearch(query string) {
 func runWebDAVInfo(name string) {
 	site, ok := webdavconfig.Find(name)
 	if !ok {
-		if webdavFormat == "json" {
+		if normalizeOutputFormat(webdavFormat, webdavJSON) == "json" {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
 				"ok": false, "error": "NOT_FOUND", "name": name,
 			})
@@ -185,7 +188,7 @@ func runWebDAVInfo(name string) {
 		}
 		os.Exit(2)
 	}
-	if webdavFormat == "json" {
+	if normalizeOutputFormat(webdavFormat, webdavJSON) == "json" {
 		_ = json.NewEncoder(os.Stdout).Encode(site)
 		return
 	}
@@ -203,7 +206,7 @@ func runWebDAVInfo(name string) {
 }
 
 func outputWebDAVSites(sites []webdavconfig.WebDAVSite) {
-	if webdavFormat == "json" {
+	if normalizeOutputFormat(webdavFormat, webdavJSON) == "json" {
 		if sites == nil {
 			sites = []webdavconfig.WebDAVSite{}
 		}
@@ -230,6 +233,21 @@ func outputWebDAVSites(sites []webdavconfig.WebDAVSite) {
 }
 
 // --- headless WebDAV operations ---
+
+// webdavTransferClient is the subset of *webdavclient.Client used by get/put.
+// Keeping it behind an interface makes CLI path normalization testable
+// without a live WebDAV server.
+type webdavTransferClient interface {
+	IsRemoteDir(string) (bool, error)
+	UploadPath(context.Context, string, string, webdavclient.ProgressFunc) error
+	DownloadPath(context.Context, string, string, webdavclient.ProgressFunc) error
+	Close() error
+}
+
+var connectWebDAVTransferClient = func(siteName string) (webdavTransferClient, error) {
+	client, _ := connectWebDAVClient(siteName)
+	return client, nil
+}
 
 func connectWebDAVClient(siteName string) (*webdavclient.Client, webdavconfig.WebDAVSite) {
 	site, ok := webdavconfig.Find(siteName)
@@ -262,7 +280,10 @@ func webdavFinishProgress() {
 
 // Subcommands
 
-var webdavLsFormat string
+var (
+	webdavLsFormat string
+	webdavLsJSON   bool
+)
 
 var webdavLsCmd = &cobra.Command{
 	Use:   "ls <site> [remotePath]",
@@ -287,7 +308,7 @@ Example:
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		if webdavLsFormat == "json" {
+		if normalizeOutputFormat(webdavLsFormat, webdavLsJSON) == "json" {
 			if entries == nil {
 				entries = []webdavclient.RemoteEntry{}
 			}
@@ -417,12 +438,22 @@ func webdavSiteCompletionFirstArg(cmd *cobra.Command, args []string, toComplete 
 }
 
 func runWebDAVGet(siteName, remotePath, localPath string) {
-	client, _ := connectWebDAVClient(siteName)
+	client, err := connectWebDAVTransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	isDir, err := client.IsRemoteDir(remotePath)
 	if err == nil && isDir {
-		localPath = strings.TrimRight(localPath, string(os.PathSeparator))
+		// Clean instead of TrimRight: trimming "/" (or "C:\") reduced a root
+		// directory to "" (or "C:", the current directory on that drive), so
+		// downloading a directory to the root failed or wrote to the wrong
+		// place. filepath.Clean preserves the platform's root path.
+		if localPath != "" {
+			localPath = filepath.Clean(localPath)
+		}
 	} else if strings.HasSuffix(localPath, "/") || strings.HasSuffix(localPath, string(os.PathSeparator)) {
 		localPath = filepath.Join(localPath, path.Base(remotePath))
 	}
@@ -439,7 +470,11 @@ func runWebDAVGet(siteName, remotePath, localPath string) {
 }
 
 func runWebDAVPut(siteName, localPath, remotePath string) {
-	client, _ := connectWebDAVClient(siteName)
+	client, err := connectWebDAVTransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	info, err := os.Stat(localPath)
@@ -448,7 +483,12 @@ func runWebDAVPut(siteName, localPath, remotePath string) {
 		os.Exit(1)
 	}
 	if info.IsDir() {
-		remotePath = strings.TrimRight(remotePath, "/")
+		// Clean instead of TrimRight: trimming "/" left an empty remote path,
+		// so uploading a directory to "/" silently landed in the site's home
+		// directory instead of the filesystem root. path.Clean preserves "/".
+		if remotePath != "" {
+			remotePath = path.Clean(remotePath)
+		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		remotePath = path.Join(remotePath, filepath.Base(localPath))
 	}
@@ -467,7 +507,11 @@ func runWebDAVPut(siteName, localPath, remotePath string) {
 func init() {
 	RootCmd.AddCommand(webdavCmd)
 	webdavCmd.Flags().StringVar(&webdavFormat, "format", "", "Output format: json (for list/search/info)")
+	webdavCmd.Flags().BoolVar(&webdavJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	webdavLsCmd.Flags().StringVar(&webdavLsFormat, "format", "", "Output format: json (for ls)")
+	webdavLsCmd.Flags().BoolVar(&webdavLsJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(webdavCmd)
+	registerJSONFormatCompletion(webdavLsCmd)
 	webdavCmd.AddCommand(webdavLsCmd)
 	webdavCmd.AddCommand(webdavGetCmd)
 	webdavCmd.AddCommand(webdavPutCmd)

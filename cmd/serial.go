@@ -14,7 +14,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var serialFormat string
+var (
+	serialFormat string
+	serialJSON   bool
+)
 
 // Direct-connect flags for 'ctty serial <name|device>'.
 var (
@@ -203,7 +206,7 @@ func runSerialSearch(query string) {
 func runSerialInfo(name string) {
 	dev, ok := serialconfig.Find(name)
 	if !ok {
-		if serialFormat == "json" {
+		if normalizeOutputFormat(serialFormat, serialJSON) == "json" {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
 				"ok": false, "error": "NOT_FOUND", "name": name,
 			})
@@ -212,7 +215,7 @@ func runSerialInfo(name string) {
 		}
 		os.Exit(2)
 	}
-	if serialFormat == "json" {
+	if normalizeOutputFormat(serialFormat, serialJSON) == "json" {
 		_ = json.NewEncoder(os.Stdout).Encode(dev)
 		return
 	}
@@ -226,7 +229,7 @@ func runSerialInfo(name string) {
 }
 
 func outputSerialDevices(devices []serialconfig.SerialDevice) {
-	if serialFormat == "json" {
+	if normalizeOutputFormat(serialFormat, serialJSON) == "json" {
 		if devices == nil {
 			devices = []serialconfig.SerialDevice{}
 		}
@@ -255,6 +258,8 @@ func parityShort(p string) string {
 func init() {
 	RootCmd.AddCommand(serialCmd)
 	serialCmd.Flags().StringVar(&serialFormat, "format", "", "Output format: json")
+	serialCmd.Flags().BoolVar(&serialJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(serialCmd)
 	serialCmd.Flags().BoolVar(&serialRaw, "raw", false, "Connect with the plain terminal passthrough")
 	serialCmd.Flags().BoolVar(&serialMonitor, "monitor", false, "Connect into the assistant monitor")
 	serialCmd.Flags().IntVar(&serialBaud, "baud", 0, "Baud rate for a direct device path (default 115200)")

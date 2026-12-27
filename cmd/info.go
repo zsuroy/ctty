@@ -160,29 +160,7 @@ var infoCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		if len(args) != 0 {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
-
-		var hosts []config.SSHHost
-		var err error
-		if configFile != "" {
-			hosts, err = config.ParseSSHConfigFile(configFile)
-		} else {
-			hosts, err = config.ParseSSHConfig()
-		}
-		if err != nil {
-			return nil, cobra.ShellCompDirectiveError
-		}
-
-		var completions []string
-		toCompleteLower := strings.ToLower(toComplete)
-		for _, host := range hosts {
-			if strings.HasPrefix(strings.ToLower(host.Name), toCompleteLower) {
-				completions = append(completions, host.Name)
-			}
-		}
-		return completions, cobra.ShellCompDirectiveNoFileComp
+		return completeSingleHostName(args, toComplete, realHostCompletionLoader)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		exitCode := runInfo(cmd.OutOrStdout(), args[0], configFile, infoPretty)

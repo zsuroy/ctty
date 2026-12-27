@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/zsuroy/ctty/internal/config"
 	"github.com/zsuroy/ctty/internal/credential"
+	"github.com/zsuroy/ctty/internal/peek"
 )
 
 var (
@@ -21,9 +23,25 @@ var (
 	execHosts       string
 	execConcurrency int
 	execFormat      string
+	execJSON        bool
 	execListHosts   bool
 	execDryRun      bool
+	execTimeout     time.Duration
 )
+
+// execSSHCommand constructs the child ssh process. Injectable so tests can
+// substitute a fake ssh without touching PATH (Windows cannot execute scripts
+// via exec.Command directly).
+var execSSHCommand = func(ctx context.Context, bounded bool, env []string, name string, args ...string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if bounded {
+		cmd = exec.CommandContext(ctx, name, args...)
+	} else {
+		cmd = exec.Command(name, args...)
+	}
+	cmd.Env = env
+	return cmd
+}
 
 type execResult struct {
 	Host     string `json:"host"`
@@ -45,12 +63,16 @@ Selection (at least one required):
 
 Preview without SSH:
   --list-hosts      print the exact Host aliases that would run (one per line;
-                    --format json prints a JSON string array). Exit 0 even when
+                    --format json / --json prints a JSON string array). Exit 0 even when
                     the selection is empty. A remote command is optional and ignored.
   --dry-run         alias for --list-hosts
 
 Default concurrency is 8 (--concurrency). Human-readable output by default;
---format json emits an array of {host,ok,exit_code,stdout,stderr}.
+--format json (or --json, case-insensitive) emits an array of
+{host,ok,exit_code,stdout,stderr}.
+
+Use --timeout (e.g. 10s) to bound each host's SSH command; a timed-out host
+is reported as failed instead of blocking the whole batch forever.
 
 Aggregate exit status is 0 if and only if every host succeeded.
 
@@ -58,7 +80,8 @@ Examples:
   ctty exec --tags prod --list-hosts
   ctty exec --tags prod -- uptime
   ctty exec --hosts web1,web2 -- df -h
-  ctty exec --tags api --hosts bastion --format json -- systemctl is-active nginx`,
+  ctty exec --tags api --timeout 10s --format json -- systemctl is-active nginx
+  ctty exec --tags api --json --list-hosts`,
 	Args: cobra.ArbitraryArgs,
 	Run:  runBatchExec,
 }
@@ -90,7 +113,7 @@ func runBatchExec(cmd *cobra.Command, args []string) {
 
 	selected := selectHosts(hosts, tagList, hostList)
 	if listOnly {
-		if err := printExecHostList(selected, execFormat); err != nil {
+		if err := printExecHostList(selected, execListFormat()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", err)
 			os.Exit(1)
 		}
@@ -115,7 +138,7 @@ func runBatchExec(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	if execFormat == "json" {
+	if execWantsJSON() {
 		b, err := json.MarshalIndent(results, "", "  ")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", err)
@@ -174,6 +197,27 @@ func loadSSHHosts() ([]config.SSHHost, error) {
 	return config.ParseSSHConfig()
 }
 
+// execWantsJSON reports whether exec output should be machine-readable JSON.
+// --json is a shorthand for --format json, and --format is matched
+// case-insensitively (with surrounding whitespace ignored) like the other
+// agent-facing commands (backup, export, peek, ping, restore).
+func execWantsJSON() bool {
+	return normalizeOutputFormat(execFormat, execJSON) == "json"
+}
+
+func isExecJSONFormat(format string) bool {
+	return wantsJSONOutput(format)
+}
+
+// execListFormat returns the format string understood by printExecHostList,
+// folding the --json shorthand into "json".
+func execListFormat() string {
+	if execJSON {
+		return "json"
+	}
+	return execFormat
+}
+
 // printExecHostList writes the selected Host aliases for --list-hosts.
 // Human mode: one alias per line, no banners. JSON mode: a JSON string array.
 // Empty selection prints nothing (or []) and is not an error.
@@ -182,7 +226,7 @@ func printExecHostList(hosts []config.SSHHost, format string) error {
 	for _, h := range hosts {
 		names = append(names, h.Name)
 	}
-	if format == "json" {
+	if isExecJSONFormat(format) {
 		b, err := json.MarshalIndent(names, "", "  ")
 		if err != nil {
 			return err
@@ -205,12 +249,21 @@ func selectHosts(hosts []config.SSHHost, tags, names []string) []config.SSHHost 
 	var selected []config.SSHHost
 	seen := make(map[string]bool)
 
+	// Tag selection applies only to visible hosts, matching ping --tags,
+	// peek --tags, search, shell completion and the TUI. Explicit --hosts
+	// still reaches hidden hosts (like ping --hosts), so hosts tagged
+	// "hidden" stay connectable without being exposed by broad tag queries.
+	visible := make(map[string]bool, len(hosts))
+	for _, h := range config.FilterVisibleHosts(hosts) {
+		visible[h.Name] = true
+	}
+
 	for _, h := range hosts {
 		match := false
 		if len(names) > 0 && nameSet[h.Name] {
 			match = true
 		}
-		if len(tags) > 0 && config.HostHasAnyTag(h.Tags, tags) {
+		if len(tags) > 0 && visible[h.Name] && config.HostHasAnyTag(h.Tags, tags) {
 			match = true
 		}
 		// If only tags were given, names empty — tag match is enough.
@@ -239,7 +292,7 @@ func runOnHosts(hosts []config.SSHHost, remoteCmd []string, concurrency int) []e
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i] = runSSHCommand(host.Name, remoteCmd)
+			results[i] = runSSHCommandWithTimeout(host.Name, remoteCmd, execTimeout)
 		}(i, h)
 	}
 	wg.Wait()
@@ -249,29 +302,44 @@ func runOnHosts(hosts []config.SSHHost, remoteCmd []string, concurrency int) []e
 // runSSHCommand runs a remote command via the system ssh client (same path as
 // ctty <host> <cmd>), capturing stdout/stderr instead of replacing the process.
 func runSSHCommand(hostName string, remoteCmd []string) execResult {
+	return runSSHCommandWithTimeout(hostName, remoteCmd, 0)
+}
+
+// runSSHCommandWithTimeout bounds both the TCP connect phase (ConnectTimeout)
+// and the whole SSH command with a wall-clock context deadline. Without the
+// latter, a host that accepts TCP but stalls during the handshake or a remote
+// command that never returns blocks the entire batch indefinitely.
+func runSSHCommandWithTimeout(hostName string, remoteCmd []string, timeout time.Duration) execResult {
 	res := execResult{Host: hostName, ExitCode: 1}
 
+	ctx := context.Background()
+	bounded := timeout > 0
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	env := credential.AskpassEnv(os.Environ(), hostName)
 	var args []string
 	if configFile != "" {
 		args = append(args, "-F", configFile)
 	}
-	args = append(args, hostName)
+	if bounded {
+		secs := int(timeout.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		args = append(args, "-o", fmt.Sprintf("ConnectTimeout=%d", secs))
+	}
+	// When ctty installed an askpass helper for a saved password, OpenSSH's
+	// BatchMode=yes (e.g. from ~/.ssh/config) would disable password auth
+	// outright; share peek's helper so saved passwords work here too.
+	args = append(args, peek.AskpassAuthOptions(env)...)
+	args = append(args, "--", hostName)
 	args = append(args, remoteCmd...)
 
-	sshCmd := exec.Command("ssh", args...)
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
-		}
-	}
-	sshCmd.Env = env
+	sshCmd := execSSHCommand(ctx, bounded, env, "ssh", args...)
 
 	var stdout, stderr bytes.Buffer
 	sshCmd.Stdout = &stdout
@@ -284,6 +352,10 @@ func runSSHCommand(hostName string, remoteCmd []string) execResult {
 	if err == nil {
 		res.OK = true
 		res.ExitCode = 0
+		return res
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		res.Error = fmt.Sprintf("timed out after %s", timeout)
 		return res
 	}
 	if exitErr, ok := err.(*exec.ExitError); ok {
@@ -302,6 +374,9 @@ func init() {
 	execCmd.Flags().StringVar(&execHosts, "hosts", "", "Comma-separated Host aliases")
 	execCmd.Flags().IntVar(&execConcurrency, "concurrency", 8, "Max parallel SSH sessions")
 	execCmd.Flags().StringVar(&execFormat, "format", "", "Output format: json for machine-readable array")
+	execCmd.Flags().BoolVar(&execJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	execCmd.Flags().DurationVar(&execTimeout, "timeout", 0, "Per-host timeout for the SSH command (e.g. 10s); 0 disables")
 	execCmd.Flags().BoolVar(&execListHosts, "list-hosts", false, "Print selected Host aliases without running SSH (empty selection exits 0)")
 	execCmd.Flags().BoolVar(&execDryRun, "dry-run", false, "Alias for --list-hosts")
+	registerExecCompletion(execCmd)
 }

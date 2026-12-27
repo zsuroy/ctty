@@ -45,4 +45,5 @@ Examples:
 func init() {
 	RootCmd.AddCommand(editCmd)
 	registerHostCLIFlags(editCmd, false)
+	registerHostCLICompletion(editCmd, true)
 }

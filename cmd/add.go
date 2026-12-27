@@ -50,4 +50,5 @@ Examples:
 func init() {
 	RootCmd.AddCommand(addCmd)
 	registerHostCLIFlags(addCmd, true)
+	registerHostCLICompletion(addCmd, false)
 }
