@@ -15,6 +15,13 @@ func TestParseVersion(t *testing.T) {
 		{"1.2.3-beta", []int{1, 2, 3}},
 		{"1.2.3-rc1", []int{1, 2, 3}},
 		{"dev", []int{0}},
+		// Malformed components must not panic (they used to index an
+		// empty FieldsFunc result). Non-numeric parts become 0.
+		{"1..2", []int{1, 0, 2}},
+		{"1.-", []int{1, 0}},
+		{"v1.2.3-", []int{1, 2, 3}},
+		{"-1", []int{1}},
+		{"", []int{0}},
 	}
 
 	for _, test := range tests {
@@ -45,6 +52,11 @@ func TestCompareVersions(t *testing.T) {
 		{"2.0.0", "1.9.9", 1},
 		{"1.2.3-beta", "1.2.3", 0}, // Should ignore suffixes
 		{"1.2.3", "1.2.3-rc1", 0},
+		// Malformed tags from a redirect or build must not panic the
+		// update check; treat empty components as 0.
+		{"1..2", "1.0.2", 0},
+		{"1.-", "1.0", 0},
+		{"", "0", 0},
 	}
 
 	for _, test := range tests {
