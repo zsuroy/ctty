@@ -70,10 +70,10 @@ func batchExecCmd(hosts []config.SSHHost, configFile, command string) tea.Cmd {
 				} else if target.User != "" {
 					targetHost = fmt.Sprintf("%s@%s", target.User, target.Name)
 				}
-				args = append(args, targetHost, command)
+				args = append(args, "--", targetHost, command)
 
 				cmd := exec.CommandContext(ctx, "ssh", args...)
-				cmd.Env = buildSSHEnv(target.Name)
+				configureSSHAskpass(cmd, target.Name)
 				out, err := cmd.CombinedOutput()
 
 				results[idx] = BatchResult{

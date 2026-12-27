@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/zsuroy/ctty/internal/config"
@@ -27,20 +28,23 @@ func copyToClipboard(text string) {
 }
 
 // FormatSSHCommand formats a complete, runnable SSH command for the given host.
+// Every argument is shell-quoted for the current platform so paths and host
+// fields containing spaces or shell metacharacters survive being pasted into a
+// terminal intact.
 func FormatSSHCommand(host config.SSHHost, configFile string) string {
 	var parts []string
 	parts = append(parts, "ssh")
 	if configFile != "" {
-		parts = append(parts, "-F", configFile)
+		parts = append(parts, "-F", quoteShellArg(configFile, runtime.GOOS))
 	}
 	if host.Port != "" && host.Port != "22" {
-		parts = append(parts, "-p", host.Port)
+		parts = append(parts, "-p", quoteShellArg(host.Port, runtime.GOOS))
 	}
 	if host.Identity != "" {
-		parts = append(parts, "-i", host.Identity)
+		parts = append(parts, "-i", quoteShellArg(host.Identity, runtime.GOOS))
 	}
 	if host.ProxyJump != "" {
-		parts = append(parts, "-J", host.ProxyJump)
+		parts = append(parts, "-J", quoteShellArg(host.ProxyJump, runtime.GOOS))
 	}
 
 	target := host.Name
@@ -53,7 +57,7 @@ func FormatSSHCommand(host config.SSHHost, configFile string) string {
 	} else if host.User != "" {
 		target = fmt.Sprintf("%s@%s", host.User, host.Name)
 	}
-	parts = append(parts, target)
+	parts = append(parts, quoteShellArg(target, runtime.GOOS))
 	return strings.Join(parts, " ")
 }
 
@@ -63,7 +67,7 @@ func FormatTelnetCommand(h telnetconfig.TelnetHost) string {
 	if port == 0 {
 		port = 23
 	}
-	return fmt.Sprintf("telnet %s %d", h.Host, port)
+	return fmt.Sprintf("telnet %s %d", quoteShellArg(h.Host, runtime.GOOS), port)
 }
 
 // FormatSerialCommand formats a runnable serial command (using picocom) for the given device.
@@ -72,7 +76,7 @@ func FormatSerialCommand(dev serialconfig.SerialDevice) string {
 	if baud == 0 {
 		baud = 115200
 	}
-	return fmt.Sprintf("picocom -b %d %s", baud, dev.Device)
+	return fmt.Sprintf("picocom -b %d %s", baud, quoteShellArg(dev.Device, runtime.GOOS))
 }
 
 // FormatFTPCommand formats a runnable ftp command for the given site.
@@ -81,8 +85,74 @@ func FormatFTPCommand(site ftpconfig.FTPSite) string {
 	if port == 0 {
 		port = 21
 	}
+	url := fmt.Sprintf("ftp://%s:%d", site.Host, port)
 	if site.User != "" {
-		return fmt.Sprintf("ftp ftp://%s@%s:%d", site.User, site.Host, port)
+		url = fmt.Sprintf("ftp://%s@%s:%d", site.User, site.Host, port)
 	}
-	return fmt.Sprintf("ftp ftp://%s:%d", site.Host, port)
+	return "ftp " + quoteShellArg(url, runtime.GOOS)
+}
+
+// quoteShellArg quotes one argument for a shell command copied to the
+// clipboard. Paths and user-supplied fields can contain spaces or shell
+// metacharacters (for example "C:\Users\John Doe\.ssh\config",
+// "~/.ssh/my key.pem" or "bastion; rm -rf /"); joining them verbatim produced
+// a command that either failed or ran unintended shell syntax when pasted.
+// Tokens made only of safe characters are left bare so ordinary commands stay
+// readable, including leading "~" for shell tilde expansion.
+func quoteShellArg(s, goos string) string {
+	if goos == "windows" {
+		if safeShellArg(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@+=-.,:/\\~") {
+			return s
+		}
+		return quoteWindowsArg(s)
+	}
+	if safeShellArg(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-~") {
+		return s
+	}
+	// POSIX single quotes preserve every character literally, including
+	// backslashes, $ expansions and backticks; embed a single quote as '\''.
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func safeShellArg(s, safeChars string) bool {
+	if s == "" {
+		return false
+	}
+	return strings.IndexFunc(s, func(r rune) bool {
+		return !strings.ContainsRune(safeChars, r)
+	}) < 0
+}
+
+// quoteWindowsArg wraps s in double quotes using the Windows command-line
+// escaping rules: a backslash before a quote must be doubled, and trailing
+// backslashes before the closing quote must be doubled so they stay literal.
+func quoteWindowsArg(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	backslashes := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			backslashes++
+			continue
+		}
+		if c == '"' {
+			for k := 0; k < backslashes*2+1; k++ {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			backslashes = 0
+			continue
+		}
+		for k := 0; k < backslashes; k++ {
+			b.WriteByte('\\')
+		}
+		backslashes = 0
+		b.WriteByte(c)
+	}
+	for k := 0; k < backslashes*2; k++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
 }

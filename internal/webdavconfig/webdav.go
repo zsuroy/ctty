@@ -73,7 +73,7 @@ func Load() ([]WebDAVSite, error) {
 	return cfg.Sites, nil
 }
 
-// Save writes WebDAV sites atomically (temp + rename), creating the directory.
+// Save writes WebDAV sites atomically, creating the directory.
 func Save(sites []WebDAVSite) error {
 	dir, err := getConfigDir()
 	if err != nil {
@@ -100,11 +100,7 @@ func Save(sites []WebDAVSite) error {
 		return err
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Add appends a new WebDAV site and saves.
@@ -115,7 +111,10 @@ func Add(site WebDAVSite) error {
 	}
 	sites, err := Load()
 	if err != nil {
-		sites = nil
+		// Never silently overwrite an unreadable config with a fresh one-site
+		// list — that destroys every site the user had saved. Load already
+		// treats a missing file as an empty list, so any error here is real.
+		return fmt.Errorf("load webdav sites before add: %w", err)
 	}
 	for _, s := range sites {
 		if s.Name == site.Name {

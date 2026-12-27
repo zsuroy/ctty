@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/zsuroy/ctty/internal/config"
 )
 
@@ -263,11 +262,17 @@ func resetHostFlags() {
 	addCmd.SetErr(nil)
 	editCmd.SetOut(nil)
 	editCmd.SetErr(nil)
-	// Reset Changed state on shared flags
+	// Reset Changed state on the host CLI flags only. VisitAll would also hit
+	// RootCmd's inherited persistent flags (--config, --search, --lang, ...)
+	// now that addCmd/editCmd stay parented to RootCmd, clobbering unrelated
+	// package state such as configFile.
+	hostCLIFlagNames := append(append([]string{}, hostMutatingFlagNames...), "format")
 	for _, c := range []*cobra.Command{addCmd, editCmd} {
-		c.Flags().VisitAll(func(f *pflag.Flag) {
-			f.Changed = false
-			_ = f.Value.Set(f.DefValue)
-		})
+		for _, name := range hostCLIFlagNames {
+			if f := c.Flags().Lookup(name); f != nil {
+				f.Changed = false
+				_ = f.Value.Set(f.DefValue)
+			}
+		}
 	}
 }

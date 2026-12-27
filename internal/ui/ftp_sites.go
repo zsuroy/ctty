@@ -989,16 +989,27 @@ func (m *ftpSitesModel) handleDeleteConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 	switch msg.String() {
 	case "y", "Y", "enter":
 		if len(m.selectedSites) > 0 {
+			// Only drop the saved password once the site record is really
+			// gone. A failed config write must not leave the site visible in
+			// ftp.json with its credential wiped from the vault.
+			deleted := 0
 			for name := range m.selectedSites {
-				_ = ftpconfig.Delete(name)
-				_ = ftpcred.DeletePassword(name)
+				if err := ftpconfig.Delete(name); err == nil {
+					_ = ftpcred.DeletePassword(name)
+					deleted++
+				}
 			}
 			m.clearSelection()
 			m.reload()
+			m.setStatus(fmt.Sprintf(i18n.T("ftp.delete_success"), fmt.Sprintf("%d sites", deleted)))
 		} else if m.deleteIdx >= 0 && m.deleteIdx < len(m.filtered) {
 			name := m.filtered[m.deleteIdx].Name
-			_ = ftpconfig.Delete(name)
-			_ = ftpcred.DeletePassword(name)
+			if err := ftpconfig.Delete(name); err != nil {
+				m.setStatus(fmt.Sprintf(i18n.T("ftp.delete_failed"), err.Error()))
+			} else {
+				_ = ftpcred.DeletePassword(name)
+				m.setStatus(fmt.Sprintf(i18n.T("ftp.delete_success"), name))
+			}
 			m.reload()
 		}
 		m.confirmDel = false

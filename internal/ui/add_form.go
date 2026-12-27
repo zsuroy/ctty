@@ -380,7 +380,12 @@ func (m *addFormModel) submitForm() tea.Cmd {
 
 		if err == nil {
 			if pass := strings.TrimSpace(m.passwordVal); pass != "" {
-				_ = credential.SetPassword(name, pass)
+				// The host is already written at this point, so never discard a
+				// vault failure: the user must know that auto-login was not
+				// saved (the CLI reports the same condition explicitly).
+				if vaultErr := credential.SetPassword(name, pass); vaultErr != nil {
+					err = fmt.Errorf("host saved but failed to store password: %w", vaultErr)
+				}
 			}
 		}
 

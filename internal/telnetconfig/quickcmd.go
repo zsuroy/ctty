@@ -107,10 +107,16 @@ func SaveTelnetQuickCmds(cmds []TelnetQuickCmd) error {
 // Payload resolves a slot to the exact bytes to write. Hex slots tolerate
 // spaces, tabs and 0x prefixes; ASCII slots are sent verbatim.
 //
-// A slot with an empty Value falls back to its Label: the add flow lands the
-// user on the label field first, and a named command that sends zero bytes is
-// never what someone means. An explicit Value always wins, so slots that use
-// the label purely as a display name keep their own payload.
+// An ASCII slot with an empty Value falls back to its Label: the add flow
+// lands the user on the label field first, and a named command that sends
+// zero bytes is never what someone means. An explicit Value always wins, so
+// slots that use the label purely as a display name keep their own payload.
+//
+// A HEX slot has no such fallback: its Label is a display name, not hex text,
+// so decoding it (or a separator-only Value) would either fail or send bytes
+// the user never typed. An empty hex frame is rejected instead of silently
+// becoming zero bytes — that keeps ByteCount() == -1 for the live editor and
+// stops the CLI validator from persisting a slot that can never send.
 func (c TelnetQuickCmd) Payload() ([]byte, error) {
 	if !c.Hex {
 		if c.Value == "" {
@@ -119,6 +125,9 @@ func (c TelnetQuickCmd) Payload() ([]byte, error) {
 		return []byte(c.Value), nil
 	}
 	clean := normalizeHex(c.Value)
+	if clean == "" {
+		return nil, fmt.Errorf("invalid hex command %q: empty payload", c.Value)
+	}
 	b, err := hex.DecodeString(clean)
 	if err != nil {
 		return nil, fmt.Errorf("invalid hex command %q: %w", c.Value, err)

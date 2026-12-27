@@ -52,6 +52,7 @@ type ftpFormModel struct {
 	remoteTbl  table.Model
 	localTbl   table.Model
 	entries    []ftpclient.RemoteEntry
+	sortMode   remoteSortMode
 	cwd        string
 	localCwd   string
 	selection  fileSelection
@@ -230,6 +231,14 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.mode = ftpBrowse
 		m.refreshLocal()
+		if m.password != "" {
+			// Only a password the server accepted may replace the saved
+			// one; a failed login must not persist a typo and break
+			// auto-login on every later visit.
+			if err := ftpcred.SetPassword(m.siteName, m.password); err != nil {
+				m.setStatus(fmt.Sprintf("connected but failed to save password: %v", err))
+			}
+		}
 		return m, m.loadDirCmd(m.cwd)
 
 	case ftpPasswordPromptMsg:
@@ -255,12 +264,7 @@ func (m *ftpFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.cwd = msg.cwd
 		m.entries = msg.entries
-		sort.Slice(m.entries, func(i, j int) bool {
-			if m.entries[i].IsDir != m.entries[j].IsDir {
-				return m.entries[i].IsDir
-			}
-			return strings.ToLower(m.entries[i].Name) < strings.ToLower(m.entries[j].Name)
-		})
+		m.sortEntries()
 		m.updateRemoteRows()
 		m.clampActiveCursor()
 		if m.refreshing {
@@ -419,8 +423,9 @@ func (m *ftpFormModel) handlePasswordInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		m.closeLineInput()
 		m.loading = true
 		m.mode = ftpBrowse
-		// Persist to dedicated FTP cred store (not SSH vault).
-		_ = ftpcred.SetPassword(m.siteName, m.password)
+		// The password is persisted only after login succeeds (see
+		// ftpConnectedMsg); a rejected password must not overwrite the
+		// saved credential.
 		return m, tea.Batch(cmd, m.connectCmd(m.password))
 	}
 	return m, cmd
@@ -598,24 +603,23 @@ func (m *ftpFormModel) toggleLayout() (tea.Model, tea.Cmd) {
 	m.updateRemoteRows()
 	m.updateLocalRows()
 	m.clampActiveCursor()
-	persistFTPLayout(m.layout)
 	name := i18n.T("ftp.layout_dual")
 	if m.layout == config.FTPLayoutSingle {
 		name = i18n.T("ftp.layout_single")
 	}
-	return m, m.setStatus(i18n.T("ftp.layout_status", name))
+	status := i18n.T("ftp.layout_status", name)
+	if err := persistFTPLayout(m.layout); err != nil {
+		status = fmt.Sprintf("failed to save layout preference: %v", err)
+	}
+	return m, m.setStatus(status)
 }
 
 // persistFTPLayout writes the chosen layout to ~/.config/ctty/config.json.
-// Failures are silent — the in-memory layout still applies for this session.
-func persistFTPLayout(layout config.FTPLayout) {
-	cfg, err := config.LoadAppConfig()
-	if err != nil || cfg == nil {
-		fallback := config.GetDefaultAppConfig()
-		cfg = &fallback
-	}
-	cfg.FTPLayout = config.NormalizeFTPLayout(layout)
-	_ = config.SaveAppConfig(cfg)
+// On a load or save error it leaves the file untouched and returns the error.
+func persistFTPLayout(layout config.FTPLayout) error {
+	return persistLayoutPreference(func(cfg *config.AppConfig) {
+		cfg.FTPLayout = config.NormalizeFTPLayout(layout)
+	})
 }
 func (m *ftpFormModel) enterSearch() tea.Cmd {
 	m.searchMode = true
@@ -744,6 +748,12 @@ func (m *ftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.infoScroll = 0
 		}
 		return m, nil
+	case "s":
+		m.sortMode = (m.sortMode + 1) % 3
+		m.sortEntries()
+		m.updateRemoteRows()
+		resetTableCursor(&m.remoteTbl)
+		return m, m.setStatus(i18n.T("remote.sort_toast", m.sortMode.label()))
 	case "r":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -1046,6 +1056,14 @@ func (m *ftpFormModel) refreshLocal() {
 		return strings.ToLower(filepath.Base(m.localFiles[i])) < strings.ToLower(filepath.Base(m.localFiles[j]))
 	})
 	m.updateLocalRows()
+}
+
+func (m *ftpFormModel) sortEntries() {
+	sortRemoteEntries(m.entries, m.sortMode,
+		func(e ftpclient.RemoteEntry) bool { return e.IsDir },
+		func(e ftpclient.RemoteEntry) string { return e.Name },
+		func(e ftpclient.RemoteEntry) int64 { return e.Size },
+		func(e ftpclient.RemoteEntry) time.Time { return e.ModTime })
 }
 
 func (m *ftpFormModel) updateRemoteRows() {

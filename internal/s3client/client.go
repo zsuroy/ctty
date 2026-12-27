@@ -258,6 +258,16 @@ func (c *Client) buildURL(bucket, key string, query url.Values) (*url.URL, error
 		Path:     reqPath,
 		RawQuery: query.Encode(),
 	}
+	// Pin the escaped path that Go puts on the wire to the exact SigV4
+	// canonical form. Without RawPath, net/http re-escapes u.Path in
+	// encodePath mode, which keeps '+', '&', '=', ':', '@', ',' and ';'
+	// literal — but signRequest's canonicalURI percent-encodes them. AWS
+	// rebuilds the canonical request from the path it actually received, so
+	// the two must match byte-for-byte or ordinary keys like "a+b.txt"
+	// fail with SignatureDoesNotMatch. RawPath is a valid escaping of Path,
+	// so url.EscapedPath honours it (per AWS SDK guidance for standalone
+	// SigV4 signers).
+	u.RawPath = canonicalURI(u)
 	return u, nil
 }
 
@@ -725,9 +735,25 @@ func (c *Client) downloadObject(ctx context.Context, bucket, objectKey, localPat
 		return err
 	}
 
-	tmp := localPath + ".ctty.tmp"
-	f, err := os.Create(tmp)
+	// Stage into a unique sibling file instead of the fixed
+	// "<dest>.ctty.tmp" name. A fixed name truncates and renames away any
+	// pre-existing file that happens to sit at that predictable path, and
+	// two parallel downloads to the same destination would share one
+	// staging file and corrupt each other. CreateTemp always uses 0600, so
+	// restore the destination's mode (or 0644 for a new file) before the
+	// staged bytes are published.
+	f, err := os.CreateTemp(dir, "."+filepath.Base(localPath)+".ctty-*")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	mode := os.FileMode(0644)
+	if st, statErr := os.Stat(localPath); statErr == nil && !st.IsDir() {
+		mode = st.Mode().Perm()
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 

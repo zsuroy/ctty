@@ -77,7 +77,7 @@ func Load() ([]FTPSite, error) {
 	return cfg.Sites, nil
 }
 
-// Save writes FTP sites atomically (temp + rename), creating the directory.
+// Save writes FTP sites atomically, creating the directory.
 func Save(sites []FTPSite) error {
 	dir, err := getConfigDir()
 	if err != nil {
@@ -104,11 +104,7 @@ func Save(sites []FTPSite) error {
 		return err
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.AtomicWriteFile(path, data, 0600)
 }
 
 // Add appends a new FTP site and saves.
@@ -119,7 +115,10 @@ func Add(site FTPSite) error {
 	}
 	sites, err := Load()
 	if err != nil {
-		sites = nil
+		// Never silently overwrite an unreadable config with a fresh one-site
+		// list — that destroys every site the user had saved. Load already
+		// treats a missing file as an empty list, so any error here is real.
+		return fmt.Errorf("load ftp sites before add: %w", err)
 	}
 	for _, s := range sites {
 		if s.Name == site.Name {
@@ -200,14 +199,7 @@ func (s *FTPSite) normalize() {
 	s.Name = strings.TrimSpace(s.Name)
 	s.Host = strings.TrimSpace(s.Host)
 	s.User = strings.TrimSpace(s.User)
-	if !strings.HasPrefix(s.Host, "[") && strings.Count(s.Host, ":") == 1 {
-		if idx := strings.LastIndex(s.Host, ":"); idx > 0 {
-			if n, err := strconv.Atoi(s.Host[idx+1:]); err == nil && n > 0 && n <= 65535 {
-				s.Host = s.Host[:idx]
-				s.Port = n
-			}
-		}
-	}
+	s.Host, s.Port = splitHostPortSuffix(s.Host, s.Port)
 	if s.Port <= 0 || s.Port > 65535 {
 		s.Port = DefaultPort
 	}
@@ -223,4 +215,44 @@ func (s *FTPSite) normalize() {
 // Addr returns "host:port" suitable for net.Dial / FTP Dial.
 func (s FTPSite) Addr() string {
 	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+}
+
+// splitHostPortSuffix applies the "host:port" shorthand to a user-entered
+// site address, returning the address to store and the port to dial.
+//
+// A bracketed IPv6 literal ("[::1]", "[fe80::1%eth0]:2121") is unwrapped
+// to its bare address. Addr() builds the dial target with net.JoinHostPort,
+// which adds its own brackets, so keeping them here produced the invalid
+// "[[::1]]:21" and a pasted ":port" after "]" was never extracted. Brackets
+// around anything without a colon are left untouched (not an IPv6 literal),
+// and an unparseable ":port" suffix leaves the host exactly as typed.
+func splitHostPortSuffix(host string, port int) (string, int) {
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return host, port
+		}
+		bare := host[1:end]
+		if !strings.Contains(bare, ":") {
+			return host, port
+		}
+		rest := host[end+1:]
+		if rest == "" {
+			return bare, port
+		}
+		if strings.HasPrefix(rest, ":") {
+			if n, err := strconv.Atoi(rest[1:]); err == nil && n > 0 && n <= 65535 {
+				return bare, n
+			}
+		}
+		return host, port
+	}
+	if strings.Count(host, ":") == 1 {
+		if idx := strings.LastIndex(host, ":"); idx > 0 {
+			if n, err := strconv.Atoi(host[idx+1:]); err == nil && n > 0 && n <= 65535 {
+				return host[:idx], n
+			}
+		}
+	}
+	return host, port
 }

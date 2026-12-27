@@ -2,7 +2,6 @@ package peek
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,10 +62,10 @@ func ParseHostStats(output string) *HostStats {
 		}
 	}
 
-	// Section 2: Memory (free -m)
+	// Section 2: Memory — `free -m` on Linux, `vm_stat` on macOS.
 	if len(sections) > 1 {
-		memLines := strings.Split(sections[1], "\n")
-		for _, line := range memLines {
+		parsed := false
+		for _, line := range strings.Split(sections[1], "\n") {
 			fields := strings.Fields(line)
 			if len(fields) >= 3 && strings.HasPrefix(fields[0], "Mem:") {
 				if total, err := strconv.Atoi(fields[1]); err == nil && total > 0 {
@@ -75,31 +74,116 @@ func ParseHostStats(output string) *HostStats {
 						stats.MemUsedMB = used
 						stats.MemPercent = float64(used) / float64(total) * 100.0
 					}
+					parsed = true
 				}
 				break
+			}
+		}
+		if !parsed {
+			total, used := parseVMStatSummary(sections[1])
+			if total > 0 {
+				stats.MemTotalMB = total
+				stats.MemUsedMB = used
+				stats.MemPercent = float64(used) / float64(total) * 100.0
 			}
 		}
 	}
 
 	// Section 3: Disk (df -h /)
 	if len(sections) > 2 {
-		diskLines := strings.Split(sections[2], "\n")
-		for _, line := range diskLines {
+		for _, line := range strings.Split(sections[2], "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 5 && (fields[len(fields)-1] == "/" || strings.HasSuffix(fields[0], "/")) {
-				stats.DiskTotal = fields[1]
-				stats.DiskUsed = fields[2]
-				stats.DiskAvail = fields[3]
-				pctStr := strings.TrimSuffix(fields[4], "%")
-				if pct, err := strconv.ParseFloat(pctStr, 64); err == nil {
-					stats.DiskPercent = pct
+			// Anchor on the Use% column instead of assuming fixed offsets. When
+			// `df` wraps a long filesystem name onto a line of its own, the
+			// figures arrive in a second row with no device column ("Size Used
+			// Avail Use% Mounted"), shifting every value one field left. Reading
+			// fields[1..4] there reported the used space as the total and left
+			// DiskPercent at 0 because fields[4] was the mount point.
+			pctIdx := -1
+			for i, f := range fields {
+				if strings.HasSuffix(f, "%") {
+					pctIdx = i
+					break
 				}
-				break
 			}
+			// Need Size/Used/Avail before the percentage and a mount after it.
+			if pctIdx < 3 || pctIdx+1 >= len(fields) {
+				continue
+			}
+			// The probe is `df -h /`; keep the legacy "first column is itself a
+			// mount path" check as a fallback for unusual df layouts.
+			if fields[pctIdx+1] != "/" && !strings.HasSuffix(fields[0], "/") {
+				continue
+			}
+			pct, err := strconv.ParseFloat(strings.TrimSuffix(fields[pctIdx], "%"), 64)
+			if err != nil {
+				continue
+			}
+			stats.DiskTotal = fields[pctIdx-3]
+			stats.DiskUsed = fields[pctIdx-2]
+			stats.DiskAvail = fields[pctIdx-1]
+			stats.DiskPercent = pct
+			break
 		}
 	}
 
 	return stats
+}
+
+var (
+	reVMStatPageSize = regexp.MustCompile(`page size of\s+(\d+)\s+bytes`)
+	reVMStatCounter  = regexp.MustCompile(`^Pages\s+([^:]+):\s*([0-9][0-9,]*)`)
+)
+
+// parseVMStatSummary converts a macOS `vm_stat` section into total/used
+// megabytes. Only current page categories are counted — cumulative counters
+// such as "Pages zero filled" or "Translation faults" must not inflate memory.
+// Total pages = free + active + inactive + speculative + wired down +
+// occupied by compressor + throttled; "purgeable" is already included in
+// inactive, and "stored in compressor" is a subset of "occupied by compressor",
+// so neither is counted twice. Used = total minus immediately reclaimable
+// pages (free + inactive + speculative), matching Activity Monitor's
+// app/wired/compressed breakdown closely enough for a health peek.
+func parseVMStatSummary(section string) (totalMB, usedMB int) {
+	pageSize := int64(4096) // vm_stat prints its page size; 4K is a safe fallback.
+	if m := reVMStatPageSize.FindStringSubmatch(section); len(m) == 2 {
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n > 0 {
+			pageSize = n
+		}
+	}
+
+	pages := make(map[string]int64)
+	for _, line := range strings.Split(section, "\n") {
+		m := reVMStatCounter.FindStringSubmatch(strings.TrimSpace(line))
+		if len(m) != 3 {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.ReplaceAll(m[2], ",", ""), 10, 64)
+		if err != nil {
+			continue
+		}
+		pages[strings.ToLower(strings.TrimSpace(m[1]))] = n
+	}
+
+	var totalPages, availablePages int64
+	for _, key := range []string{"free", "active", "inactive", "speculative", "wired down", "occupied by compressor", "throttled"} {
+		totalPages += pages[key]
+	}
+	for _, key := range []string{"free", "inactive", "speculative"} {
+		availablePages += pages[key]
+	}
+	if totalPages <= 0 {
+		return 0, 0
+	}
+	usedPages := totalPages - availablePages
+	if usedPages < 0 {
+		usedPages = 0
+	}
+
+	toMB := func(p int64) int {
+		return int((p*pageSize + 512*1024) / (1024 * 1024)) // round to nearest MB
+	}
+	return toMB(totalPages), toMB(usedPages)
 }
 
 // RenderProgressBar formats a visual progress bar e.g. [████████░░░░░░░░] 48.0%
@@ -162,21 +246,29 @@ func FormatError(err error, raw string) string {
 }
 
 // BuildSSHEnv constructs the environment for SSH probe commands, injecting
-// SSH_ASKPASS variables when a saved password exists for the host.
+// SSH_ASKPASS variables when a saved password exists for the host. It strips
+// any stale askpass values inherited from the shell first so ctty's are the
+// only ones the child ssh process sees.
 func BuildSSHEnv(hostName string) []string {
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
-		}
-	}
-	return env
+	return credential.AskpassEnv(os.Environ(), hostName)
+}
+
+// AskpassAuthOptions returns the ssh options required when ctty's built-in
+// askpass helper was installed in env (SSH_ASKPASS_REQUIRE=force). OpenSSH's
+// BatchMode=yes disables the password and keyboard-interactive auth methods
+// outright (authmethod_is_enabled), so SSH_ASKPASS can never be consulted
+// while it is set. Only relax BatchMode when a password helper is present;
+// NumberOfPasswordPrompts=1 avoids repeated wrong-password attempts against
+// the remote server. Returns nil when no askpass password is available, so
+// callers can keep their own default authentication behaviour.
+func AskpassAuthOptions(env []string) []string {
+	return credential.AskpassAuthOptions(env)
+}
+
+// sshAuthOptions keeps the probe non-interactive while still allowing ctty's
+// built-in askpass to answer for a host with a saved password.
+func sshAuthOptions(env []string) []string {
+	return credential.SSHAuthOptions(env)
 }
 
 // FetchHostStats executes a remote probe to collect health metrics from an SSH host.
@@ -204,11 +296,12 @@ func FetchHostStats(ctx context.Context, host config.SSHHost, configFile string,
 	if timeoutSec < 1 {
 		timeoutSec = 1
 	}
+	env := BuildSSHEnv(host.Name)
 	args = append(args,
 		"-o", fmt.Sprintf("ConnectTimeout=%d", timeoutSec),
 		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "BatchMode=yes",
 	)
+	args = append(args, sshAuthOptions(env)...)
 
 	target := host.Name
 	if host.Hostname != "" && host.Hostname != host.Name {
@@ -220,13 +313,13 @@ func FetchHostStats(ctx context.Context, host config.SSHHost, configFile string,
 	} else if host.User != "" {
 		target = fmt.Sprintf("%s@%s", host.User, host.Name)
 	}
-	args = append(args, target)
+	args = append(args, "--", target)
 
 	probeScript := `uptime 2>/dev/null; echo "---"; free -m 2>/dev/null || vm_stat 2>/dev/null; echo "---"; df -h / 2>/dev/null`
 	args = append(args, probeScript)
 
 	cmd := exec.CommandContext(probeCtx, "ssh", args...)
-	cmd.Env = BuildSSHEnv(host.Name)
+	cmd.Env = env
 
 	out, err := cmd.CombinedOutput()
 	raw := string(out)

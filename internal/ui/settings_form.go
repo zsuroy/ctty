@@ -40,8 +40,12 @@ type settingsFormModel struct {
 	confirmSave     bool
 
 	prevTheme string
-	saved     bool
-	cancelled bool
+	// Language changes are previewed immediately; remember what was active
+	// when the form opened so cancelling can put it back.
+	originalLang string
+	previewLang  string
+	saved        bool
+	cancelled    bool
 }
 
 // NewSettingsForm creates a new modern settings form based on charmbracelet/huh
@@ -90,6 +94,8 @@ func NewSettingsForm(styles Styles, width, height int, appConfig *config.AppConf
 		telnetModeVal:   telnetModeVal,
 		confirmSave:     true,
 		prevTheme:       themeVal,
+		originalLang:    i18n.CurrentLang(),
+		previewLang:     langVal,
 	}
 
 	m.buildForm()
@@ -234,6 +240,42 @@ func (m *settingsFormModel) buildForm() {
 		WithShowHelp(false)
 }
 
+// applyLanguagePreview switches the whole form to the language the user just
+// selected. All field values live on the model, so rebuilding only refreshes
+// the translated labels; the focused field is restored by key.
+func (m *settingsFormModel) applyLanguagePreview() {
+	focusedKey := ""
+	if m.form != nil {
+		if focused := m.form.GetFocusedField(); focused != nil {
+			focusedKey = focused.GetKey()
+		}
+	}
+
+	i18n.Init(m.langVal)
+	m.previewLang = m.langVal
+	m.buildForm()
+
+	if m.form == nil || focusedKey == "" {
+		return
+	}
+	for i := 0; i < 32; i++ {
+		focused := m.form.GetFocusedField()
+		if focused == nil || focused.GetKey() == focusedKey {
+			return
+		}
+		m.form.NextField()
+	}
+}
+
+// restoreLanguagePreview puts back the language that was active when the form
+// opened, so Escape never leaves the rest of the app in a previewed language.
+func (m *settingsFormModel) restoreLanguagePreview() {
+	if m.previewLang != m.originalLang || i18n.CurrentLang() != m.originalLang {
+		i18n.SetLang(m.originalLang)
+		m.previewLang = m.originalLang
+	}
+}
+
 func (m *settingsFormModel) Init() tea.Cmd {
 	if m.form != nil {
 		return m.form.Init()
@@ -259,6 +301,7 @@ func (m *settingsFormModel) Update(msg tea.Msg) (*settingsFormModel, tea.Cmd) {
 		switch {
 		case msg.String() == "esc" || msg.String() == "ctrl+c":
 			m.cancelled = true
+			m.restoreLanguagePreview()
 			return m, func() tea.Msg { return settingsCloseMsg{Saved: false} }
 		case msg.String() == "ctrl+s":
 			return m, m.saveSettings()
@@ -339,16 +382,25 @@ func (m *settingsFormModel) Update(msg tea.Msg) (*settingsFormModel, tea.Cmd) {
 		m.form.WithTheme(th.HuhTheme())
 	}
 
+	// Live preview language: rebuild the form in the newly selected language
+	// so every label flips at once instead of only after saving. The previous
+	// language is restored if the user cancels.
+	if m.langVal != m.previewLang {
+		m.applyLanguagePreview()
+	}
+
 	if m.form.State == huh.StateCompleted {
 		if m.confirmSave {
 			return m, m.saveSettings()
 		}
 		m.cancelled = true
+		m.restoreLanguagePreview()
 		return m, func() tea.Msg { return settingsCloseMsg{Saved: false} }
 	}
 
 	if m.form.State == huh.StateAborted {
 		m.cancelled = true
+		m.restoreLanguagePreview()
 		return m, func() tea.Msg { return settingsCloseMsg{Saved: false} }
 	}
 

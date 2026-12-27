@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/zsuroy/ctty/internal/i18n"
 )
 
@@ -92,6 +93,49 @@ func TestHelpFormIncludesV1Shortcuts(t *testing.T) {
 			if !strings.Contains(view, desc) {
 				t.Errorf("[%s] help form missing description %q:\n%s", lang, desc, view)
 			}
+		}
+	}
+	i18n.SetLang("en")
+}
+
+// TestHelpFormJumpNavigation checks that a long help page can be jumped to
+// either end and always tells the user where in the page they are.
+func TestHelpFormJumpNavigation(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		i18n.SetLang(lang)
+		h := NewHelpForm(NewStyles(80), 80, 20, "v1.4.3")
+		_ = h.View()
+		if h.scrollOffset != 0 {
+			t.Fatalf("[%s] expected initial offset 0, got %d", lang, h.scrollOffset)
+		}
+
+		// PgDn advances by a screenful, not the old fixed five lines.
+		h.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+		_ = h.View()
+		if h.scrollOffset <= 5 {
+			t.Errorf("[%s] PgDn should scroll a screenful, got offset %d (page=%d)", lang, h.scrollOffset, h.pageSize)
+		}
+
+		h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("G")})
+		bottomView := h.View()
+		if h.scrollOffset <= 0 {
+			t.Errorf("[%s] G did not jump to the bottom: offset=%d", lang, h.scrollOffset)
+		}
+		if !strings.Contains(bottomView, "g/G") {
+			t.Errorf("[%s] bottom view does not advertise g/G jumps:\n%s", lang, bottomView)
+		}
+		wantHint := "scroll ("
+		if lang == "zh" {
+			wantHint = "滚动 ("
+		}
+		if !strings.Contains(bottomView, wantHint) {
+			t.Errorf("[%s] bottom view missing localized progress hint %q:\n%s", lang, wantHint, bottomView)
+		}
+
+		h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("g")})
+		_ = h.View()
+		if h.scrollOffset != 0 {
+			t.Errorf("[%s] g did not return to the top: offset=%d", lang, h.scrollOffset)
 		}
 	}
 	i18n.SetLang("en")

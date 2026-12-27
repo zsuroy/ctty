@@ -16,7 +16,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var telnetFormat string
+var (
+	telnetFormat string
+	telnetJSON   bool
+)
 
 // Direct-connect flags for 'ctty telnet <name|host>'.
 var (
@@ -217,7 +220,7 @@ func runTelnetSearch(query string) {
 func runTelnetInfo(name string) {
 	dev, ok := telnetconfig.Find(name)
 	if !ok {
-		if telnetFormat == "json" {
+		if normalizeOutputFormat(telnetFormat, telnetJSON) == "json" {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
 				"ok": false, "error": "NOT_FOUND", "name": name,
 			})
@@ -226,7 +229,7 @@ func runTelnetInfo(name string) {
 		}
 		os.Exit(2)
 	}
-	if telnetFormat == "json" {
+	if normalizeOutputFormat(telnetFormat, telnetJSON) == "json" {
 		_ = json.NewEncoder(os.Stdout).Encode(dev)
 		return
 	}
@@ -239,7 +242,7 @@ func runTelnetInfo(name string) {
 }
 
 func outputTelnetHosts(hosts []telnetconfig.TelnetHost) {
-	if telnetFormat == "json" {
+	if normalizeOutputFormat(telnetFormat, telnetJSON) == "json" {
 		if hosts == nil {
 			hosts = []telnetconfig.TelnetHost{}
 		}
@@ -293,6 +296,8 @@ func writeTelnetConnectedBanner(w io.Writer, dev telnetconfig.TelnetHost, addr s
 func init() {
 	RootCmd.AddCommand(telnetCmd)
 	telnetCmd.Flags().StringVar(&telnetFormat, "format", "", "Output format: json (for list/search/info)")
+	telnetCmd.Flags().BoolVar(&telnetJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(telnetCmd)
 	telnetCmd.Flags().BoolVar(&telnetRaw, "raw", false, "Open the plain terminal passthrough (Ctrl-] disconnects)")
 	telnetCmd.Flags().BoolVar(&telnetMonitor, "monitor", false, "Open the assistant monitor")
 	telnetCmd.Flags().IntVar(&telnetPort, "port", 0, "Override the port for a direct host[:port] connect")

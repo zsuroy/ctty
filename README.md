@@ -39,7 +39,7 @@ ctty is a fast, native terminal tool for managing all your connections — SSH h
 - **🔄 Unified Cross-Protocol Navigation** - Switch between SSH, Serial (`t`), Telnet (`T`), FTP (`F`), WebDAV (`W`), S3 (`O`), and Local File Browser (`b`) directly via hotkeys or `[` / `]` tabs without leaving your current view
 - **🏷️ Tag Organization & Quick Drawer** - Organize hosts with automatic color-coding (e.g., `#prod` in red, `#dev` in green); press `w` to open an interactive Tag Drawer with host counts and 1-key filtering (`1`-`9`), or use `hidden` tag to hide sensitive hosts
 - **📝 Direct Config Editing** - Press `E` to open your active SSH configuration directly in `$EDITOR` / `$VISUAL` (vim, nano, notepad) with automatic live config reload upon exit
-- **📋 Universal Clipboard** - Copy commands (`y`) seamlessly across local terminals, remote SSH sessions, and tmux via OSC 52 fallback
+- **📋 Universal Clipboard** - Copy commands (`y`) seamlessly across local terminals, remote SSH sessions, and tmux via OSC 52 fallback (arguments with spaces are shell-quoted)
 - **🔄 Port Forwarding** - Easy setup for Local, Remote, and Dynamic (SOCKS) forwarding with history persistence
 - **📝 Easy Management** - Add, edit, move, and manage SSH configurations seamlessly; typing in search and pressing `a` auto-fills the host name
 - **🔍 Smart Search** - Find hosts quickly with real-time filtering across names, addresses, and `#tags`
@@ -53,7 +53,7 @@ ctty is a fast, native terminal tool for managing all your connections — SSH h
 - **🗂️ Local File Browser** - Standalone local filesystem manager (`b` key or `ctty browse [path]`): navigate, search, sort, mkdir/delete/rename with confirms, file details, open-with-default-app, reveal in file manager
 - **🔑 Password Storage & Zero-Touch Auto-Login** - Save SSH passwords securely in a local AES-256-GCM encrypted vault (`~/.config/ctty/credentials.json`, `0600` permissions) with native OpenSSH `SSH_ASKPASS` protocol bridge (zero third-party dependencies, works on macOS, Linux, Windows, and Termux)
 - **🖥️ Split-Pane & Small Terminal Friendly** - All forms and dialogs (Add/Edit Host, Port Forwarding, Host Info, Help Menu, Quick Peek, Batch Exec) feature focus-following dynamic viewport scrolling with fixed headers/footers. Works flawlessly in tmux/Zellij splits, VS Code/JetBrains embedded terminals, and tiling WMs (i3/Sway) down to 8~12 lines with zero height blocking or truncation
-- **🌐 Bilingual i18n & Settings UI** - Full English and Simplified Chinese support with automatic OS detection (macOS, Windows, Linux, Termux) and interactive in-TUI Settings menu (`S` key) to configure language, updates, and keybindings
+- **🌐 Bilingual i18n & Settings UI** - Full English and Simplified Chinese support with automatic OS detection (macOS, Windows, Linux, Termux) and interactive in-TUI Settings menu (`S` key) to configure language, updates, and keybindings, with live language preview
 
 ### 🛠️ **Technical Features**
 - **🔒 Secure** - Works directly with your existing `~/.ssh/config` file (credentials stored separately, never pollutes standard SSH configs)
@@ -64,7 +64,7 @@ ctty is a fast, native terminal tool for managing all your connections — SSH h
 - **📂 SSH Include Support** - Full support for SSH Include directives to organize configurations across multiple files
 - **⚙️ SSH Options Support** - Add any SSH configuration option through intuitive forms
 - **🔄 Automatic Conversion** - Seamlessly converts between command-line and config formats
-- **🔄 Automatic Backups** - Backup configurations automatically before changes
+- **🔄 Automatic Backups** - Backup configurations automatically before changes (config edits and backups are written atomically, so an interrupted write never truncates `~/.ssh/config`)
 - **✅ Validation** - Prevent configuration errors with built-in validation
 - **🔗 ProxyJump/ProxyCommand Support** - Secure connection tunneling through bastion hosts
 - **⌨️ Keyboard Shortcuts** - Power user navigation with vim-like shortcuts and universal `Tab`/`Shift+Tab` focus cycling
@@ -281,7 +281,7 @@ Type in the send box and press `Enter` to transmit; `↑`/`↓` recall history, 
 
 `F10` settings are saved to `~/.config/ctty/serial-prefs.json`: default HEX receive/send, timestamps, HEX+ASCII view, line ending (CRLF/CR/LF/LFCR/none) with CRLF-on-send, loop interval, receive-buffer cap, log directory and append mode, quick-command modifier (`Auto` / `Alt` / `Option`) and page key. Two display toggles are independent: **Show TX/RX prefix** paints the `TX > ` / `RX < ` row markers (on by default for serial), while **Show [label] on quick TX** controls the `[name] ` tag on quick-command echoes (also on by default). Session toggles (`F1`/`F2`/`F3`/`F8`) apply immediately without overwriting the saved defaults.
 
-**Connect modes & CLI:** a saved device can choose Raw passthrough, Assistant monitor, or Follow settings; a global **Serial connect mode** (Auto / Assistant / Raw) does the same. Resolution is CLI flag → device → global → built-in default, which is the **assistant monitor** everywhere — `ctty serial` and the TUI now open the same view (pass `--raw` for the classic passthrough). Raw passthrough is the classic bridge — the TUI suspends and your terminal talks straight to the port; press `Ctrl+]` to disconnect and return.
+**Connect modes & CLI:** a saved device can choose Raw passthrough, Assistant monitor, or Follow settings; a global **Serial connect mode** (Auto / Assistant / Raw) does the same. Resolution is CLI flag → device → global → built-in default, which is the **assistant monitor** everywhere — `ctty serial` and the TUI now open the same view (pass `--raw` for the classic passthrough). Raw passthrough is the classic bridge — the TUI suspends and your terminal talks straight to the port; press `Ctrl+]` to disconnect and return. Aliases `monitor`/`assistant-monitor` and `terminal`/`passthrough`/`direct` are also accepted (case-insensitive).
 
 ```bash
 ctty serial                # Serial device manager TUI
@@ -325,7 +325,7 @@ As a text terminal, Telnet deliberately has no HEX send/receive, MODBUS frames, 
 
 **Automatic login:** `a` / `e` can store a user name and password (password in the encrypted credential vault, same as SSH/FTP/WebDAV/S3). On connect, ctty auto-answers `login:` / `Username:` / `user:` / `login as:` and `Password:` / `passwd:` prompts (user name optional). It only matches real prompts at line end, answers each at most once with no retries, and falls back to manual input when unrecognized. Telnet is cleartext — this saves typing, not security. Answered credentials are echoed as TX so the exchange stays visible.
 
-**Connect modes & CLI:** each device carries a connect mode (follow settings / assistant / raw passthrough) and the settings page adds a global **Telnet connect mode** (auto / assistant / raw). `auto` keeps the built-in default — the **assistant monitor** everywhere, so `ctty telnet` and the TUI open the same view. Flags override both saved and global settings, and `--raw` selects the passthrough. Raw passthrough is the classic escape hatchet for interactive programs: the TUI suspends, your terminal talks straight to the host, and `Ctrl+]` (the classic telnet escape) disconnects and returns.
+**Connect modes & CLI:** each device carries a connect mode (follow settings / assistant / raw passthrough) and the settings page adds a global **Telnet connect mode** (auto / assistant / raw). `auto` keeps the built-in default — the **assistant monitor** everywhere, so `ctty telnet` and the TUI open the same view. Flags override both saved and global settings, and `--raw` selects the passthrough. Raw passthrough is the classic escape hatchet for interactive programs: the TUI suspends, your terminal talks straight to the host, and `Ctrl+]` (the classic telnet escape) disconnects and returns. Aliases `monitor`/`assistant-monitor` and `terminal`/`passthrough`/`direct` are also accepted (case-insensitive).
 
 ```bash
 ctty telnet                         # Telnet device manager TUI
@@ -334,7 +334,7 @@ ctty telnet 192.168.1.1             # Direct connection (port 23)
 ctty telnet 10.0.0.5:2001 --monitor # Direct connection, explicit port + assistant
 ```
 
-Saved devices live in `~/.config/ctty/telnet.json`, separate from your SSH config.
+Saved devices live in `~/.config/ctty/telnet.json`, separate from your SSH config. Bracketed IPv6 literals (e.g. `[::1]` or `[2001:db8::5]:2323`) are also accepted.
 
 **Quick commands from the shell:** the serial and telnet assistants' `Alt+1..8` slots can be managed without opening the TUI. `ctty quickcmd <serial|telnet>` reads and writes the same JSON the assistant uses, so agents and scripts can provision the bar and the changes appear on the assistant's next launch.
 
@@ -348,7 +348,7 @@ ctty quickcmd telnet export > slots.json           # Back up the table
 ctty quickcmd telnet import slots.json             # Restore / replace the table
 ```
 
-Slots are 1-based, matching the `Alt+1..8` keys. Invalid input (empty label, out-of-range slot, malformed hex mode, empty import) is rejected before anything is written.
+Slots are 1-based, matching the `Alt+1..8` keys and renumbering automatically after insert/remove. Invalid input (empty label, out-of-range slot, malformed or empty hex payload, empty import) is rejected before writing. `import` replaces the whole table without reading the current file first, so it can repair a corrupt config; shell completion covers protocol, action, slot numbers and flags.
 
 
 ### SFTP File Transfer
@@ -372,6 +372,7 @@ While selected an SSH host, press `o` to open the SFTP file browser. The SFTP in
 - `n` - Create new directory (remote only)
 - `r` - Refresh file list
 - `/` - Search/filter files
+- `s` - Sort remote entries (name → modified → size)
 - `Esc` - Cancel current operation / return to SSH session
 
 **Uploading Files:**
@@ -439,7 +440,7 @@ Press `F` (Shift+F) from the main TUI to open the FTP site manager — for plain
 - `r` - Refresh the list
 - `Esc` - Back
 
-Saved sites live in `~/.config/ctty/ftp.json` (0600). Passwords are encrypted in the shared credentials vault (`~/.config/ctty/credentials.json`, FTP entries under `ftp:` names) — the same AES-256-GCM vault SSH passwords use.
+Saved sites live in `~/.config/ctty/ftp.json` (0600). Bracketed IPv6 addresses (e.g. `[::1]`, `[2001:db8::5]:2121`) are accepted. Passwords are encrypted in the shared credentials vault (`~/.config/ctty/credentials.json`, FTP entries under `ftp:` names) — the same AES-256-GCM vault SSH passwords use.
 
 **FTP browser (dual-pane local | remote):**
 - `Tab`/`u` - Switch focus between local and remote panes
@@ -453,6 +454,7 @@ Saved sites live in `~/.config/ctty/ftp.json` (0600). Passwords are encrypted in
 - `v` - Toggle single/dual pane layout (persisted)
 - `r` - Refresh current directory
 - `/` - Search/filter files
+- `s` - Sort remote entries (name → modified → size)
 - `Esc` - Cancel transfer / go back
 
 File management (`n`/`d`/`R`) works in both panes and mirrors SFTP keybindings. The pane layout can also be set persistently via `S` Settings → FTP browser layout. Narrow terminals (under 80 columns) always use the single pane.
@@ -505,6 +507,7 @@ Saved sites live in `~/.config/ctty/webdav.json` (0600). Passwords are encrypted
 - `R` - Rename file or directory (in focused pane)
 - `r` - Refresh listing
 - `/` - Search/filter files
+- `s` - Sort remote entries (name → modified → size)
 - `Esc` - Cancel transfer / go back
 
 File management (`n`/`d`/`R`) works in both panes. Narrow terminals (under 80 columns) automatically adapt to single-pane layout.
@@ -546,7 +549,7 @@ Press `O` (Shift+O) from the main TUI or cycle tabs with `[` / `]` to open the S
 - `/` - Search/filter sites
 - `Esc` - Back
 
-Saved sites live in `~/.config/ctty/s3.json` (0600). Secret keys are encrypted in the shared credentials vault (`~/.config/ctty/credentials.json`, S3 entries under `s3:` names) using AES-256-GCM.
+Saved sites live in `~/.config/ctty/s3.json` (0600). Secret keys are encrypted in the shared credentials vault (`~/.config/ctty/credentials.json`, S3 entries under `s3:` names) using AES-256-GCM. Object keys containing characters like `+`, `&` or `=` work in both addressing styles.
 
 **S3 browser (dual-pane local | remote):**
 - `Tab` / `Shift+Tab` - Toggle focus between local and remote pane
@@ -559,6 +562,7 @@ Saved sites live in `~/.config/ctty/s3.json` (0600). Secret keys are encrypted i
 - `R` - Rename / move file or directory prefix (in focused pane)
 - `r` - Refresh listing
 - `/` - Search/filter files
+- `s` - Sort remote entries (name → modified → size)
 - `Esc` - Cancel active transfer / go back
 
 File management (`n`/`d`/`R`) works in both panes. Narrow terminals (under 80 columns) automatically adapt to single-pane layout.
@@ -748,6 +752,8 @@ ctty move my-server -c /path/to/custom/ssh_config
 ctty search
 ctty search prod
 ctty search "#web"
+ctty search --tags web
+ctty search --names prod
 
 # Check network connectivity and SSH port reachability
 ctty ping prod-server
@@ -812,31 +818,37 @@ ctty serial
 
 # Add/edit a host without opening the form
 ctty add --name web-server --hostname 10.0.1.10 --user root --tags prod
-ctty edit --name web-server --port 2222
+ctty edit web-server --name web-app --port 2222  # --name renames (saved password follows); --tags replaces tags
 
 # Transfer files over SFTP (no TUI needed)
 ctty put web-server ./app.tar.gz /srv/www/app.tar.gz
 ctty get web-server /var/log/app.log ./app.log
 ctty scp web-server:/etc/ctty.conf ./ctty.conf
+# Windows drive paths (C:, C:/..., C:\..., and C:foo on Windows) are treated as local, not host:path
+ctty put web-server ./out/ /                     # filesystem root target works (also for ftp/webdav/s3)
 
 # Run the same command on many hosts at once
 ctty exec --tags prod --list-hosts
 ctty exec --tags prod -- uptime
 ctty exec --hosts web-01,db-01 -- df -h
+ctty exec --tags prod --timeout 10s --json -- uptime  # --json = --format json; --timeout bounds each host
 
 # Query saved devices as JSON (for scripts / agents)
 ctty serial list --format json
 ctty telnet search core --format json
+# --json is shorthand for --format json on all JSON-capable commands (--format is case-insensitive)
 
 # Back up configurations and credentials (optionally encrypted with AES-256-GCM)
 ctty backup -o my-backup.tar.gz
 ctty backup -p "passphrase" -o backup.ctty
+ctty backup --include-credentials=false -o config-only.tar.gz  # omit saved passwords from backup
 
 # Restore configuration files from a backup archive
 ctty restore backup.tar.gz --dry-run
 ctty restore backup.ctty -p "passphrase" --overwrite
+# Restores portable credentials re-encrypted for this machine and skips unsafe archive entry names
 
-# Export connection profiles to JSON or OpenSSH format
+# Export connection profiles to JSON or OpenSSH format (JSON includes SSH, FTP, S3, WebDAV, Serial and Telnet)
 ctty export --format json
 ctty export --format ssh --tags prod
 
@@ -880,6 +892,8 @@ ctty import tabby -f /path/to/tabby/config.yaml
 ctty --help
 ```
 
+`--timeout` (default 5s) bounds each host check, including `ProxyJump`/`ProxyCommand` handshakes.
+
 ### Host Info (JSON)
 
 `ctty info <hostname>` prints a single JSON object to stdout so you can script against it with `jq`.
@@ -901,6 +915,8 @@ ctty supports shell completion for host names, making it easy to connect to host
 ctty <TAB>           # Lists all available hosts
 ctty pro<TAB>        # Completes to hosts starting with "pro" (e.g., prod-server)
 ```
+
+Hosts tagged `hidden` are excluded from all completions. Multi-host commands (`ping`, `peek`) keep completing positions and skip already-typed names; `edit <TAB>`, `search <TAB>` (names/tags, keeping a leading `#`) and flags such as `--tags`, `--proxy-jump` and `--format` also complete.
 
 **Setup Instructions:**
 
@@ -1004,6 +1020,7 @@ ctty automatically creates backups of your SSH configuration files before making
 **Additional Storage:**
 - **Connection History**: Stored in the same config directory for persistent tracking
 - **Port Forwarding History**: Saved configurations for quick reuse of common forwarding setups
+- **Legacy Config Migration**: Config files from older ctty directories are moved to the active directory on startup without overwriting newer files.
 
 **Quick Recovery:**
 ```bash
@@ -1027,6 +1044,8 @@ ctty add hostname -c /path/to/custom/ssh_config
 ctty edit hostname -c /path/to/custom/ssh_config
 ctty move hostname -c /path/to/custom/ssh_config
 ```
+
+Host aliases and field values are validated before writing to `~/.ssh/config`: aliases cannot be SSH patterns (`*`, `?`, quotes) or start with `!`/`-`, and field values cannot inject control characters or `Host`/`Match`/`Include` directives. Ordinary aliases, `%h`/`%d` tokens and `ProxyCommand=...` values continue to work.
 
 ### Advanced Features
 
@@ -1120,12 +1139,14 @@ Via `~/.config/ctty/config.json` (persistent):
 
 #### Self-Update
 
+Version checks follow standard release redirects with a 15-second timeout.
+
 When a new release is detected, update directly from inside ctty:
 
 - **From the TUI** — press `U` when the update banner is shown, confirm with `y`. Progress (download → checksum verification → install) runs in a modal; restart ctty afterwards to run the new version.
 - **From the CLI** — `ctty update` checks for a newer release; `ctty update --yes` downloads and installs it.
 
-Updates download the same release assets as the installers (`ctty_<Os>_<Arch>.tar.gz`, `.zip` on Windows), verify the sha256 against the published `checksums.txt`, and swap the binary in atomically — an interrupted update never leaves you with a broken binary. If the binary was installed to a directory requiring elevated permissions, re-run with sudo or fix ownership of the executable.
+Updates first check the published `checksums.txt` for a valid digest of this platform's asset, then download the same release assets as the installers (`ctty_<Os>_<Arch>.tar.gz`, `.zip` on Windows), verify the sha256 and non-empty binary, and swap the binary in atomically — an interrupted or damaged update never leaves you with a broken binary. If the binary was installed to a directory requiring elevated permissions, re-run with sudo or fix ownership of the executable.
 
 #### Import from Tabby
 
@@ -1138,6 +1159,8 @@ ctty import tabby -f /path/to/tabby/config.yaml
 ```
 
 Profiles (`type: ssh`) are appended to `~/.ssh/config.d/tabby.conf`, and an `Include` line is added to `~/.ssh/config` if needed. Existing `Host` names are skipped. Tabby vault passwords are not imported — set them again in ctty or keep using keys.
+
+`ctty import finalshell` and `ctty import termius` also accept common wrapper arrays (`connections`/`conn` or `hosts`/`items`), bare arrays or single objects, including directory imports. Non-literal display names (with `*`, `?`, quotes or leading `!`/`-`) are normalized into safe aliases, and control characters or structural directives are stripped from imported values.
 
 #### Port Forwarding History
 
@@ -1193,6 +1216,8 @@ Include projects/*
 # Include with relative paths
 Include ~/.ssh/configs/production.conf
 ```
+
+> **Note:** Non-config files in `Include` directories (SQL dumps, scripts, docs) are skipped by extension and content.
 
 **Organization Examples:**
 
@@ -1268,7 +1293,7 @@ ctty supports all standard SSH configuration options:
 - `Tags` - Custom tags (ctty extension); the special tag `hidden` hides the host from the TUI and `ctty search` while keeping it connectable via `ctty <host>`
 
 **Additional SSH Options:**
-You can add any valid SSH option using the "SSH Options" field in the interactive forms. Enter them in command-line format (e.g., `-o Compression=yes -o ServerAliveInterval=60`) and ctty will automatically convert them to the proper SSH config format.
+You can add any valid SSH option using the "SSH Options" field in the interactive forms. Enter them in command-line format (e.g., `-o Compression=yes -o ServerAliveInterval=60`) and ctty will automatically convert them to the proper SSH config format. Values containing internal `-o` or `=` round-trip intact.
 
 **Common SSH Options:**
 - `Compression` - Enable/disable compression (`yes`/`no`)
@@ -1340,6 +1365,8 @@ If ctty is slow to start due to DNS timeouts when reaching GitHub, set `check_fo
 
 **Default Configuration:**
 If no configuration file exists, ctty will automatically create one with default settings that maintain backward compatibility.
+
+If `config.json` is corrupt, ctty writes a timestamped `config.json.corrupt-*` backup before restoring defaults (leaving the original untouched if that backup fails).
 
 ## 🛠️ Development
 

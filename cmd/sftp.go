@@ -202,7 +202,10 @@ func promptPrivateKeyPassphrase(err error) (string, error) {
 
 // --- headless SFTP ops ---
 
-var sftpLsFormat string
+var (
+	sftpLsFormat string
+	sftpLsJSON   bool
+)
 
 var sftpLsCmd = &cobra.Command{
 	Use:   "ls <host> [remotePath]",
@@ -227,7 +230,7 @@ Example:
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		if sftpLsFormat == "json" {
+		if normalizeOutputFormat(sftpLsFormat, sftpLsJSON) == "json" {
 			if entries == nil {
 				entries = []sftpconfig.RemoteEntry{}
 			}
@@ -318,6 +321,8 @@ func init() {
 	RootCmd.AddCommand(sftpCmd)
 	sftpCmd.PersistentFlags().StringVar(&sftpConnectTimeoutFlag, "connect-timeout", "", connectTimeoutUsage)
 	sftpLsCmd.Flags().StringVar(&sftpLsFormat, "format", "", "Output format: json (for ls)")
+	sftpLsCmd.Flags().BoolVar(&sftpLsJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(sftpLsCmd)
 	sftpCmd.AddCommand(sftpLsCmd)
 	sftpCmd.AddCommand(sftpMkdirCmd)
 	sftpCmd.AddCommand(sftpRmCmd)

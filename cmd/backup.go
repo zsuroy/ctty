@@ -40,7 +40,7 @@ Examples:
 func runBackup(cmd *cobra.Command, args []string) {
 	backup.AppVersion = AppVersion
 
-	isJSON := backupJSON || strings.ToLower(backupFormat) == "json"
+	isJSON := normalizeOutputFormat(backupFormat, backupJSON) == "json"
 
 	res, err := backup.CreateBackup(backup.BackupOptions{
 		OutputFile:         backupOutput,
@@ -102,4 +102,5 @@ func init() {
 	backupCmd.Flags().BoolVar(&backupIncludeSSH, "include-ssh", false, "Include OpenSSH configuration in the backup bundle")
 	backupCmd.Flags().StringVar(&backupFormat, "format", "", "Output format: table (default) or json")
 	backupCmd.Flags().BoolVar(&backupJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerFormatCompletion(backupCmd, "table", "json")
 }

@@ -37,7 +37,7 @@ ctty 是一个快速、原生的终端工具，用于管理你的所有连接 �
 - **🔄 全协议平滑切换与直达** - 任意页面按 `[` / `]` 循环切换协议标签页，或直接按 `t`（串口）、`T`（Telnet）、`F`（FTP）、`W`（WebDAV）、`O`（S3 对象存储）、`b`（本地文件浏览器）随时跳转对应模块，告别反复退回主页
 - **🏷️ Tag 颜色标记与抽屉式快滤** - 标签自动彩色哈希高亮区分（如 `#prod` 红色、`#dev` 绿色、`#db` 紫色）；按 `w` 呼出居中标签抽屉，清晰展示标签主机统计数量，按数字键 `1`-`9` 即可一键选定过滤，按 `c` 随时清除；特殊标签 `hidden` 从列表中隐藏但保持可连接
 - **📝 极速系统编辑器直连** - 按 `E` 即可用系统编辑器（`$EDITOR`，如 vim、nano、notepad）直接编辑当前的 SSH 配置文件，退出编辑器后自动无缝热重载
-- **📋 通用剪贴板** - 按 `y` 复制 SSH 连接命令，自动支持 OSC 52 终端转义序列，在远程 SSH 登录或 tmux 环境下也可同步写入宿主机系统剪贴板
+- **📋 通用剪贴板** - 按 `y` 复制 SSH 连接命令，自动支持 OSC 52 终端转义序列，在远程 SSH 登录或 tmux 环境下也可同步写入宿主机系统剪贴板（含空格参数会自动做 Shell 转义）
 - **🔄 端口转发** - 轻松设置本地、远程和动态（SOCKS）转发，带历史记录与复用
 - **📝 轻松管理** - 无缝添加、编辑、移动和管理 SSH 配置；在搜索框打字后按 `a` 自动将输入内容带入添加主机表单
 - **🔍 智能搜索** - 内置实时过滤和搜索，支持根据主机名、IP 地址及 `#标签` 即时匹配
@@ -51,7 +51,7 @@ ctty 是一个快速、原生的终端工具，用于管理你的所有连接 �
 - **🗂️ 本地文件浏览器** - 独立的本地文件管理器（`b` 键或 `ctty browse [路径]`）：浏览、搜索、排序、新建/删除/重命名（含确认）、文件详情、默认应用打开、文件管理器定位
 - **🔑 密码存储与免密自动登录** - 支持在本地 AES-256-GCM 加密保险库（`~/.config/ctty/credentials.json`，`0600` 权限）中安全保存密码，基于 OpenSSH 原生 `SSH_ASKPASS` 协议实现一键免密直连（零第三方依赖，完美兼容 macOS、Linux、Windows 和 Termux）
 - **🖥️ 分屏与极小窗口完美适配** - 所有表单与弹窗（添加/编辑主机、端口转发、帮助菜单、主机详情、速览卡片、批量执行）均采用焦点跟随的动态视口滚动，固定头部与底部导航；在 tmux/Zellij 分屏、VS Code/JetBrains 下方终端、i3/Sway 平铺窗口（即使只有 8~12 行）下均可丝滑操作，绝无高度拦截与内容裁切
-- **🌐 多语言国际化与偏好设置** - 全界面支持中英双语，全平台自动检测系统语言（macOS / Windows / Linux / Termux），并内置交互式设置面板（按 `S` 键）实时切换与保存配置
+- **🌐 多语言国际化与偏好设置** - 全界面支持中英双语，全平台自动检测系统语言（macOS / Windows / Linux / Termux），并内置交互式设置面板（按 `S` 键）切换语言（实时预览）、自动更新与快捷键
 
 ### 🛠️ **技术特性**
 - **🔒 安全** - 直接使用现有的 `~/.ssh/config` 文件（密码凭据独立存储，绝不污染标准 SSH 配置）
@@ -62,7 +62,7 @@ ctty 是一个快速、原生的终端工具，用于管理你的所有连接 �
 - **📂 SSH Include 支持** - 完整支持 SSH Include 指令，跨多文件组织配置
 - **⚙️ SSH 选项** - 通过直观的表单添加任意 SSH 配置选项
 - **🔄 自动转换** - 命令行和配置格式之间无缝转换
-- **🔄 自动备份** - 修改前自动备份配置
+- **🔄 自动备份** - 修改前自动备份配置（配置编辑与备份均为原子写入，写入中断不会截断 `~/.ssh/config`）
 - **✅ 验证** - 内置验证防止配置错误
 - **🔗 ProxyJump/ProxyCommand** - 通过跳板机安全连接隧道
 - **⌨️ 键盘快捷键** - Vim 风格快捷键导航与全局 `Tab`/`Shift+Tab` 焦点循环切换
@@ -278,7 +278,7 @@ ctty
 
 `F10` 设置保存到 `~/.config/ctty/serial-prefs.json`：默认 HEX 收发、时间戳、HEX+ASCII 视图、行尾（CRLF/CR/LF/LFCR/none）与发送时追加 CRLF、循环间隔、接收缓冲上限、日志目录与追加模式、快捷命令修饰键（`Auto` / `Alt` / `Option`）及翻页键。两个显示开关互相独立：**显示 TX/RX 前缀** 控制 `TX > ` / `RX < ` 行标记（串口默认开），**快捷命令显示 [标签]** 控制快捷回显的 `[名称] ` 标签（同样默认开）。会话内切换（`F1`/`F2`/`F3`/`F8`）立即生效，不覆盖已保存的默认值。
 
-**连接模式与 CLI：** 保存的设备可选择 Raw 透传、助手监控或跟随设置；全局 **串口连接模式**（Auto / Assistant / Raw）作用相同。优先级为 CLI 参数 → 设备 → 全局 → 内置默认值，即 **助手监控页**；`ctty serial` 与 TUI 现在进入同一界面（需要传统透传时加 `--raw`）。Raw 透传即传统桥接模式 —— TUI 挂起，终端直接与串口通信，按 `Ctrl+]` 断开返回。
+**连接模式与 CLI：** 保存的设备可选择 Raw 透传、助手监控或跟随设置；全局 **串口连接模式**（Auto / Assistant / Raw）作用相同。优先级为 CLI 参数 → 设备 → 全局 → 内置默认值，即 **助手监控页**；`ctty serial` 与 TUI 现在进入同一界面（需要传统透传时加 `--raw`）。Raw 透传即传统桥接模式 —— TUI 挂起，终端直接与串口通信，按 `Ctrl+]` 断开返回。也支持别名 `monitor`/`assistant-monitor` 与 `terminal`/`passthrough`/`direct`（不区分大小写）。
 
 ```bash
 ctty serial                # 串口设备管理 TUI
@@ -322,7 +322,7 @@ ctty serial <名称> --monitor --baud 115200
 
 **自动登录：** 通过 `a` / `e` 可为设备保存用户名/密码（密码存入加密保险库，与 SSH/FTP/WebDAV/S3 一致）。连接时，ctty 自动应答 `login:`/`Username:`/`user:`/`login as:` 与 `Password:`/`passwd:` 提示（用户名可选）。仅匹配行尾的真实提示词，每个提示最多应答一次且不会循环重试；未识别时回退手动输入。Telnet 为明文协议，此功能仅省输入，不增安全性。应答的凭证会作为 TX 回显，便于查看交互过程。
 
-**连接模式与 CLI：** 每台设备带有连接模式（跟随设置 / 助手 / 原始透传），设置页还有全局 **Telnet 连接模式**（auto / assistant / raw）。`auto` 即内置默认 —— 统一为 **助手监控页**，`ctty telnet` 与 TUI 进入同一界面。命令行参数优先于设备与全局设置，`--raw` 显式选择原始透传。原始透传是交互式程序的经典通道：TUI 挂起，终端直接与主机通信，按 `Ctrl+]`（经典 telnet 转义键）断开返回。
+**连接模式与 CLI：** 每台设备带有连接模式（跟随设置 / 助手 / 原始透传），设置页还有全局 **Telnet 连接模式**（auto / assistant / raw）。`auto` 即内置默认 —— 统一为 **助手监控页**，`ctty telnet` 与 TUI 进入同一界面。命令行参数优先于设备与全局设置，`--raw` 显式选择原始透传。原始透传是交互式程序的经典通道：TUI 挂起，终端直接与主机通信，按 `Ctrl+]`（经典 telnet 转义键）断开返回。也支持别名 `monitor`/`assistant-monitor` 与 `terminal`/`passthrough`/`direct`（不区分大小写）。
 
 ```bash
 ctty telnet                         # Telnet 设备管理 TUI
@@ -331,7 +331,7 @@ ctty telnet 192.168.1.1             # 直接连接（端口 23）
 ctty telnet 10.0.0.5:2001 --monitor # 指定端口直接连接并进入助手
 ```
 
-已保存的设备存储在 `~/.config/ctty/telnet.json`，与 SSH 配置分离。
+已保存的设备存储在 `~/.config/ctty/telnet.json`，与 SSH 配置分离。也支持带方括号的 IPv6 地址（如 `[::1]`、`[2001:db8::5]:2323`）。
 
 **从命令行管理快捷命令：** 串口与 Telnet 助手的 `Alt+1..8` 快捷位无需打开 TUI 即可管理。`ctty quickcmd <serial|telnet>` 读写助手所用的同一份 JSON，因此脚本和 AI 可以批量配置快捷栏，改动在下次进入助手时生效。
 
@@ -345,7 +345,7 @@ ctty quickcmd telnet export > slots.json           # 备份整张表
 ctty quickcmd telnet import slots.json             # 恢复 / 替换整张表
 ```
 
-快捷位从 1 开始编号，与 `Alt+1..8` 对应。非法输入（空标签、越界序号、错误的 hex 参数、空的导入文件）会在写入前被拒绝。
+快捷位从 1 开始编号并与 `Alt+1..8` 对应，插入或删除后自动连续重排。非法输入（空标签、越界序号、畸形或为空的 hex 数据、空导入）都会在写入前被拒绝。`import` 不读取当前文件直接整表替换，可用于修复损坏的配置；Shell 补全覆盖协议、动作、槽位编号和标志。
 
 
 ### SFTP 文件传输
@@ -369,6 +369,7 @@ ctty quickcmd telnet import slots.json             # 恢复 / 替换整张表
 - `n` - 创建新目录（仅远程）
 - `r` - 刷新文件列表
 - `/` - 搜索/过滤文件
+- `s` - 远端排序（名称 → 修改时间 → 大小）
 - `Esc` - 取消当前操作 / 返回 SSH 会话
 
 **上传文件：**
@@ -435,7 +436,7 @@ ctty get prod-server /var/log/app.log ./app.log --connect-timeout 60
 - `r` - 刷新列表
 - `Esc` - 返回
 
-站点保存在 `~/.config/ctty/ftp.json`（0600）。密码加密存放在共享凭据保险库（`~/.config/ctty/credentials.json`，FTP 条目以 `ftp:` 开头）——跟 SSH 密码是同一个 AES-256-GCM 保险库。
+站点保存在 `~/.config/ctty/ftp.json`（0600）。也支持方括号 IPv6 地址（如 `[::1]`、`[2001:db8::5]:2121`）。密码加密存放在共享凭据保险库（`~/.config/ctty/credentials.json`，FTP 条目以 `ftp:` 开头）——跟 SSH 密码是同一个 AES-256-GCM 保险库。
 
 **FTP 浏览器（本地 | 远端双栏）：**
 - `Tab`/`u` - 在本地和远端窗格间切换焦点
@@ -449,6 +450,7 @@ ctty get prod-server /var/log/app.log ./app.log --connect-timeout 60
 - `v` - 切换单栏/双栏布局（持久保存）
 - `r` - 刷新当前目录
 - `/` - 搜索/过滤文件
+- `s` - 远端排序（名称 → 修改时间 → 大小）
 - `Esc` - 取消传输 / 返回
 
 文件管理（`n`/`d`/`R`）在两个窗格都可用，按键与 SFTP 对齐。布局也可以在 `S` 设置 → FTP 浏览器布局里持久配置。窄终端（不足 80 列）始终使用单栏。
@@ -501,6 +503,7 @@ ctty ftp rename lab-nas /pub/old.txt /pub/new.txt
 - `R` - 重命名文件或目录（在当前获焦窗格中）
 - `r` - 刷新目录列表
 - `/` - 搜索/过滤当前目录
+- `s` - 远端排序（名称 → 修改时间 → 大小）
 - `Esc` - 取消正在进行的传输 / 返回
 
 文件管理（`n`/`d`/`R`）在两个窗格都可用。窄终端（不足 80 列）自动切换为单栏显示。
@@ -542,7 +545,7 @@ ctty webdav rename nextcloud /Documents/a.pdf /Documents/b.pdf
 - `/` - 搜索过滤站点
 - `Esc` - 返回
 
-站点保存在 `~/.config/ctty/s3.json`（0600）。Secret Key 加密存放在共享凭据保险库（`~/.config/ctty/credentials.json`，S3 条目以 `s3:` 开头）——使用安全的 AES-256-GCM 加密。
+站点保存在 `~/.config/ctty/s3.json`（0600）。Secret Key 加密存放在共享凭据保险库（`~/.config/ctty/credentials.json`，S3 条目以 `s3:` 开头）——使用安全的 AES-256-GCM 加密。对象键名含 `+`、`&`、`=` 等字符时两种寻址方式均可正常传输。
 
 **S3 浏览器（本地 | 远端双栏）：**
 - `Tab` / `Shift+Tab` - 在本地与远端窗格之间切换焦点
@@ -555,6 +558,7 @@ ctty webdav rename nextcloud /Documents/a.pdf /Documents/b.pdf
 - `R` - 重命名文件或目录前缀（在当前获焦窗格中）
 - `r` - 刷新对象列表
 - `/` - 搜索/过滤当前目录
+- `s` - 远端排序（名称 → 修改时间 → 大小）
 - `Esc` - 取消正在进行的传输 / 返回
 
 文件管理（`n`/`d`/`R`）在两个窗格都可用。窄终端（不足 80 列）自动切换为单栏显示。
@@ -744,6 +748,8 @@ ctty move my-server -c /path/to/custom/ssh_config
 ctty search
 ctty search prod
 ctty search "#web"
+ctty search --tags web
+ctty search --names prod
 
 # 测试主机连通性与网络延迟
 ctty ping prod-server
@@ -808,31 +814,37 @@ ctty serial
 
 # 不开表单，用参数直接新增/编辑主机
 ctty add --name web-server --hostname 10.0.1.10 --user root --tags prod
-ctty edit --name web-server --port 2222
+ctty edit web-server --name web-app --port 2222  # --name 改别名（密码跟随迁移）；--tags 替换标签
 
 # 用 SFTP 直接传输文件（无需打开 TUI）
 ctty put web-server ./app.tar.gz /srv/www/app.tar.gz
 ctty get web-server /var/log/app.log ./app.log
 ctty scp web-server:/etc/ctty.conf ./ctty.conf
+# Windows 盘符路径（C:、C:/...、C:\...，以及 Windows 下的 C:foo）视为本地路径而非 host:path
+ctty put web-server ./out/ /                     # 支持文件系统根目录目标（ftp/webdav/s3 同理）
 
 # 一次在多台主机上执行同一条命令
 ctty exec --tags prod --list-hosts
 ctty exec --tags prod -- uptime
 ctty exec --hosts web-01,db-01 -- df -h
+ctty exec --tags prod --timeout 10s --json -- uptime  # --json 等价于 --format json；--timeout 限时
 
 # 用 JSON 查询已保存的串口 / Telnet 设备（方便脚本对接）
 ctty serial list --format json
 ctty telnet search core --format json
+# 所有支持 JSON 输出的命令均可用 --json 代替 --format json（--format 大小写不敏感）
 
 # 备份配置与凭据（支持可选 AES-256-GCM 密码加密）
 ctty backup -o my-backup.tar.gz
 ctty backup -p "passphrase" -o backup.ctty
+ctty backup --include-credentials=false -o config-only.tar.gz  # 备份中不含已保存的密码
 
 # 从备份归档中恢复配置文件
 ctty restore backup.tar.gz --dry-run
 ctty restore backup.ctty -p "passphrase" --overwrite
+# 凭据按当前机器重新加密恢复，含路径穿越等危险名称的归档条目会被跳过并告警
 
-# 导出连接配置为 JSON 或 OpenSSH 格式
+# 导出连接配置为 JSON 或 OpenSSH 格式（JSON 包含 SSH、FTP、S3、WebDAV、Serial 和 Telnet）
 ctty export --format json
 ctty export --format ssh --tags prod
 
@@ -876,6 +888,8 @@ ctty import tabby -f /path/to/tabby/config.yaml
 ctty --help
 ```
 
+`--timeout`（默认 5 秒）限制每台主机的探测总时长，包含 `ProxyJump`/`ProxyCommand` 握手。
+
 ### 主机信息（JSON）
 
 `ctty info <hostname>` 输出单个 JSON 对象到 stdout，可以用 `jq` 脚本化处理。
@@ -897,6 +911,8 @@ ctty 支持主机名的 shell 补全，方便不用输入全名即可连接：
 ctty <TAB>           # 列出所有可用主机
 ctty pro<TAB>        # 补全以 "pro" 开头的主机（如 prod-server）
 ```
+
+`hidden` 标签主机不会出现在任何补全中。`ping`、`peek` 等多主机命令会在每个位置继续补全并跳过已输入的名字；`edit <TAB>`、`search <TAB>`（补全主机名和标签、保留 `#` 前缀）以及 `--tags`、`--proxy-jump`、`--format` 等标志也支持 Tab 补全。
 
 **设置说明：**
 
@@ -1000,6 +1016,7 @@ ctty 在修改前自动创建 SSH 配置文件备份，确保配置安全。
 **其他存储：**
 - **连接历史**：存储在同一配置目录中用于持久跟踪
 - **端口转发历史**：保存的配置用于快速复用常用转发设置
+- **旧版配置迁移**：启动时会将旧目录中的已知配置文件移入当前配置目录，不覆盖较新的文件。
 
 **快速恢复：**
 ```bash
@@ -1023,6 +1040,8 @@ ctty add hostname -c /path/to/custom/ssh_config
 ctty edit hostname -c /path/to/custom/ssh_config
 ctty move hostname -c /path/to/custom/ssh_config
 ```
+
+写入 `~/.ssh/config` 前会校验主机别名和字段值：别名不能含 SSH 通配符/引号或以 `!`/`-` 开头，字段值不能夹带控制字符或 `Host`/`Match`/`Include` 结构指令（防止配置注入）。普通别名、`%h`/`%d` 占位符和 `ProxyCommand=...` 照常可用。
 
 ### 高级功能
 
@@ -1116,12 +1135,14 @@ ctty --no-update-check
 
 #### 自更新（Self-Update）
 
+版本检查支持标准发布页重定向，并带 15 秒超时，避免网络卡住时一直挂起。
+
 检测到新版本后，可以直接在 ctty 内完成升级：
 
 - **TUI 内** — 出现更新横幅时按 `U`，按 `y` 确认。下载 → 校验 → 安装过程在弹窗中实时显示，完成后重启 ctty 即可运行新版本。
 - **命令行** — `ctty update` 仅检查新版本；`ctty update --yes` 下载并安装。
 
-更新下载与安装脚本一致的发布包（`ctty_<Os>_<Arch>.tar.gz`，Windows 为 `.zip`），对照发布页的 `checksums.txt` 做 sha256 校验，并以原子方式替换当前可执行文件——即使更新中途被打断，也不会留下损坏的二进制。若可执行文件所在目录需要管理员权限，请用 sudo 重跑或修正该文件属主。
+更新会先核对 `checksums.txt` 中当前平台发布包的合法摘要，再下载与安装脚本一致的发布包（`ctty_<Os>_<Arch>.tar.gz`，Windows 为 `.zip`）做 sha256 校验，并原子替换可执行文件——即使更新中途被打断或发布包损坏，也不会留下损坏的二进制。若可执行文件所在目录需要管理员权限，请用 sudo 重跑或修正该文件属主。
 
 #### 从 Tabby 导入
 
@@ -1134,6 +1155,8 @@ ctty import tabby -f /path/to/tabby/config.yaml
 ```
 
 `type: ssh` 的配置会追加到 `~/.ssh/config.d/tabby.conf`，必要时在 `~/.ssh/config` 里加上 `Include`。已存在的 `Host` 名称会跳过。Tabby 保险库里的密码不会导入——请用密钥，或在 ctty 里重新保存密码。
+
+`ctty import finalshell` 和 `ctty import termius` 也支持常见的外层包裹数组（`connections`/`conn` 或 `hosts`/`items`）、裸数组或单个对象（含目录导入）。含 `*`、`?`、引号或开头 `!`/`-` 的显示名会被转成安全的普通别名，导入值中的控制字符和结构指令会被清除。
 
 #### 端口转发历史
 
@@ -1189,6 +1212,8 @@ Include projects/*
 # 包含相对路径
 Include ~/.ssh/configs/production.conf
 ```
+
+> **注意：** `Include` 目录里的非配置文件（SQL 转储、脚本、文档等）会按扩展名和内容自动跳过。
 
 **组织示例：**
 
@@ -1264,7 +1289,7 @@ ctty 支持所有标准 SSH 配置选项：
 - `Tags` - 自定义标签（ctty 扩展）；特殊标签 `hidden` 从 TUI 和 `ctty search` 中隐藏主机，但保持可通过 `ctty <host>` 连接
 
 **额外 SSH 选项：**
-你可以在交互式表单的 "SSH Options" 字段中添加任何有效的 SSH 选项。以命令行格式输入（如 `-o Compression=yes -o ServerAliveInterval=60`），ctty 会自动转换为正确的 SSH 配置格式。
+你可以在交互式表单的 "SSH Options" 字段中添加任何有效的 SSH 选项。以命令行格式输入（如 `-o Compression=yes -o ServerAliveInterval=60`），ctty 会自动转换为正确的 SSH 配置格式。选项值内部包含 `-o` 或 `=` 也能无损往返。
 
 **常用 SSH 选项：**
 - `Compression` - 启用/禁用压缩（`yes`/`no`）
@@ -1336,6 +1361,8 @@ ctty 支持配置文件来自定义行为，包括界面语言、快捷键、自
 
 **默认配置：**
 如果没有配置文件，ctty 会自动创建一个保持向后兼容的默认配置。
+
+如果 `config.json` 已损坏，ctty 会先保存一份带时间戳的 `config.json.corrupt-*` 备份再恢复默认配置（备份写失败则保留原文件不动）。
 
 ## 🛠️ 开发
 

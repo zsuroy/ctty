@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -259,18 +260,40 @@ func copyDownloadFailClosed(
 		progressTotal = expected
 	}
 
-	f, createErr := os.Create(localPath)
+	// Stage the download next to its destination and only rename it into
+	// place once the whole transfer has been verified. Writing straight to
+	// localPath truncated an existing file immediately, and the failure
+	// cleanup then deleted it — a failed retry or a cancelled download
+	// destroyed the previous (good) copy. A unique helper name also keeps
+	// parallel downloads from sharing one temporary file.
+	f, createErr := os.CreateTemp(filepath.Dir(localPath), "."+filepath.Base(localPath)+".ctty-*")
 	if createErr != nil {
 		if closer != nil {
 			_ = closer.Close()
 		}
 		return createErr
 	}
-	created := true
+	tmpPath := f.Name()
+	// os.Create used the existing file's mode, or 0666 & umask for a new
+	// file. CreateTemp always uses 0600, so restore the equivalent mode
+	// before publishing the staged file.
+	mode := os.FileMode(0644)
+	if st, statErr := os.Stat(localPath); statErr == nil && !st.IsDir() {
+		mode = st.Mode().Perm()
+	}
+	if chmodErr := f.Chmod(mode); chmodErr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		if closer != nil {
+			_ = closer.Close()
+		}
+		return chmodErr
+	}
+	committed := false
 	defer func() {
 		_ = f.Close()
-		if err != nil && created {
-			_ = os.Remove(localPath)
+		if !committed {
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
@@ -324,19 +347,23 @@ func copyDownloadFailClosed(
 		}
 	}
 
-	if sizeKnown {
-		if done != expected {
-			err = fmt.Errorf("ftp download size mismatch: got %d bytes, want %d", done, expected)
-			return err
-		}
-		return nil
+	if sizeKnown && done != expected {
+		err = fmt.Errorf("ftp download size mismatch: got %d bytes, want %d", done, expected)
+		return err
 	}
-
 	// SIZE unsupported: accept non-empty clean transfers; refuse silent empty.
-	if done == 0 {
+	if !sizeKnown && done == 0 {
 		err = fmt.Errorf("ftp download got 0 bytes and SIZE unavailable; refusing empty file")
 		return err
 	}
+
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("ftp download close file: %w", err)
+	}
+	if err = os.Rename(tmpPath, localPath); err != nil {
+		return fmt.Errorf("ftp download install %s: %w", filepath.Base(localPath), err)
+	}
+	committed = true
 	return nil
 }
 
@@ -365,11 +392,17 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, remotePat
 	}
 	total := st.Size()
 
+	// Stream into a unique staging path and publish it with RNFR/RNTO only
+	// after the transfer succeeds. A direct STOR truncates any existing good
+	// remote file as soon as the data connection opens, so a canceled or
+	// failed upload would otherwise destroy it.
+	tmpRemote := fmt.Sprintf("%s.ctty-%d-%d.tmp", remotePath, os.Getpid(), time.Now().UnixNano())
+
 	pr, pw := io.Pipe()
 	c.setActivePipe(pw)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- c.conn.Stor(remotePath, pr)
+		errCh <- c.conn.Stor(tmpRemote, pr)
 	}()
 	c.mu.Unlock() // do not hold lock across long transfer IO
 
@@ -396,6 +429,7 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, remotePat
 		case <-ctx.Done():
 			_ = pw.CloseWithError(ctx.Err())
 			<-errCh
+			c.removeStagedRemote(tmpRemote)
 			return ctx.Err()
 		default:
 		}
@@ -425,15 +459,65 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, remotePat
 	if copyErr != nil {
 		_ = pw.CloseWithError(copyErr)
 		<-errCh
+		c.removeStagedRemote(tmpRemote)
 		return copyErr
 	}
 	_ = pw.Close()
 	if err := <-errCh; err != nil {
+		c.removeStagedRemote(tmpRemote)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("ftp stor %s: %w", remotePath, err)
 	}
+	c.endTransfer()
+	return c.publishStagedUpload(tmpRemote, remotePath)
+}
+
+// removeStagedRemote best-effort deletes a staging file left by a failed upload.
+func (c *Client) removeStagedRemote(tmpRemote string) {
+	c.endTransfer()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil && !c.xferActive {
+		_ = c.conn.Delete(tmpRemote)
+	}
+}
+
+// publishStagedUpload moves a fully uploaded staging file over remotePath.
+// Servers that refuse RNTO onto an existing target get a safe move-aside and
+// restore so a failed replacement never deletes the only good remote copy.
+func (c *Client) publishStagedUpload(tmpRemote, remotePath string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return fmt.Errorf("ftp: not connected")
+	}
+	if c.xferActive {
+		return fmt.Errorf("ftp: transfer in progress")
+	}
+
+	firstErr := c.conn.Rename(tmpRemote, remotePath)
+	if firstErr == nil {
+		return nil
+	}
+
+	// No existing target (or SIZE unsupported): report the original rename error.
+	if _, err := c.conn.FileSize(remotePath); err != nil {
+		_ = c.conn.Delete(tmpRemote)
+		return fmt.Errorf("ftp replace %s: %w", remotePath, firstErr)
+	}
+	bakRemote := fmt.Sprintf("%s.ctty-bak-%d-%d", remotePath, os.Getpid(), time.Now().UnixNano())
+	if err := c.conn.Rename(remotePath, bakRemote); err != nil {
+		_ = c.conn.Delete(tmpRemote)
+		return fmt.Errorf("ftp move existing %s aside: %w", remotePath, err)
+	}
+	if err := c.conn.Rename(tmpRemote, remotePath); err != nil {
+		_ = c.conn.Rename(bakRemote, remotePath)
+		_ = c.conn.Delete(tmpRemote)
+		return fmt.Errorf("ftp replace %s: %w", remotePath, err)
+	}
+	_ = c.conn.Delete(bakRemote)
 	return nil
 }
 

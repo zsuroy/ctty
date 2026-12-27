@@ -343,3 +343,55 @@ func TestSettingsFormHeaderAlwaysVisible(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsFormLanguageLivePreview verifies that choosing another language
+// immediately relabels the form (and that cancelling puts the old language
+// back), so users do not have to save to discover what they selected.
+func TestSettingsFormLanguageLivePreview(t *testing.T) {
+	i18n.Init(i18n.LangEN)
+	defer i18n.Init(i18n.LangEN)
+
+	f := NewSettingsForm(NewStyles(80), 80, 24, &config.AppConfig{Language: i18n.LangEN})
+	f.Init()
+	englishLabel := i18n.T("settings.lang_label")
+
+	// Real keyboard path: the focused language select starts at "en", so a
+	// left arrow selects zh_CN and must relabel the whole form immediately.
+	f.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if f.langVal != i18n.LangZHCN {
+		t.Fatalf("left arrow did not select zh_CN, got %q", f.langVal)
+	}
+	if got := i18n.CurrentLang(); got != i18n.LangZHCN {
+		t.Errorf("language preview did not switch i18n: got %q", got)
+	}
+	view := f.View()
+	if !strings.Contains(view, i18n.T("settings.lang_label")) {
+		t.Errorf("view missing Chinese lang label after preview:\n%s", view)
+	}
+	if strings.Contains(view, englishLabel) {
+		t.Errorf("view still shows English label %q after preview", englishLabel)
+	}
+
+	// Rebuilding the form must keep the user's place in it.
+	f.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if got := f.form.GetFocusedField().GetKey(); got != "theme" {
+		t.Fatalf("expected focus on theme, got %q", got)
+	}
+	f.langVal = i18n.LangEN
+	f.applyLanguagePreview()
+	if got := f.form.GetFocusedField().GetKey(); got != "theme" {
+		t.Errorf("language preview lost focus: got %q, want theme", got)
+	}
+
+	// Esc after a preview must put the original language back.
+	g := NewSettingsForm(NewStyles(80), 80, 24, &config.AppConfig{Language: i18n.LangEN})
+	g.Init()
+	g.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if i18n.CurrentLang() != i18n.LangZHCN {
+		t.Fatalf("setup: preview did not switch language")
+	}
+	g.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if got := i18n.CurrentLang(); got != i18n.LangEN {
+		t.Errorf("cancel did not restore language: got %q", got)
+	}
+}

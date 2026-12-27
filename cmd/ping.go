@@ -54,9 +54,6 @@ Examples:
   ctty ping web1 web2 --json
   ctty ping --tags prod --concurrency 10
   ctty ping --all --timeout 3s`,
-	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return RootCmd.ValidArgsFunction(cmd, args, toComplete)
-	},
 	Run: runPing,
 }
 
@@ -75,7 +72,7 @@ func runPing(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
-	isJSON := pingJSON || strings.ToLower(pingFormat) == "json"
+	isJSON := normalizeOutputFormat(pingFormat, pingJSON) == "json"
 
 	hostMap := make(map[string]config.SSHHost, len(hosts))
 	for _, h := range hosts {
@@ -230,4 +227,5 @@ func init() {
 	pingCmd.Flags().BoolVar(&pingJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	pingCmd.Flags().DurationVar(&pingTimeout, "timeout", 5*time.Second, "Timeout for pinging each host")
 	pingCmd.Flags().IntVar(&pingConcurrency, "concurrency", 16, "Max parallel ping connections")
+	registerMultiHostCompletion(pingCmd)
 }

@@ -108,6 +108,10 @@ func migrateDirs(oldDir, newDir string) []error {
 	return errs
 }
 
+// removeFile is injectable so tests can simulate a source-removal failure
+// after the copy fallback has already landed (e.g. a locked file).
+var removeFile = os.Remove
+
 // moveOrCopyFile moves src to dst, falling back to copy + remove when rename
 // fails. The rename step is injected so tests can force the cross-device
 // failure path: renaming across filesystems is the only realistic way into the
@@ -133,13 +137,26 @@ func moveOrCopyFile(rename func(oldpath, newpath string) error, src, dst string)
 	}
 	_, copyErr := io.Copy(out, in)
 	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(dst)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(dst)
+	if copyErr != nil || closeErr != nil {
+		_ = removeFile(dst)
+		if copyErr != nil {
+			return copyErr
+		}
 		return closeErr
 	}
-	return os.Remove(src)
+	// Close the source BEFORE removing it. On Windows an open handle makes
+	// os.Remove(src) fail with a sharing violation, leaving the legacy copy
+	// behind and reporting a migration error on every startup whenever a
+	// cross-device rename fell back to copy + remove.
+	if err := in.Close(); err != nil {
+		_ = removeFile(dst)
+		return err
+	}
+	if err := removeFile(src); err != nil {
+		// The copy did not complete as a move: drop the duplicate destination
+		// so the source stays intact and migration can be retried cleanly.
+		_ = removeFile(dst)
+		return err
+	}
+	return nil
 }

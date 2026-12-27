@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,13 +17,23 @@ import (
 // Returns host, remotePath, true when the token looks like host:path
 // (host has no slash; path may be empty → ".").
 func ParseTransferTarget(token string) (host, remotePath string, ok bool) {
+	return parseTransferTargetForOS(token, runtime.GOOS)
+}
+
+// parseTransferTargetForOS is ParseTransferTarget with an explicit GOOS so the
+// Windows drive-letter rule can be tested on every platform.
+func parseTransferTargetForOS(token, goos string) (host, remotePath string, ok bool) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return "", "", false
 	}
-	// Windows drive letters: C:\... is local, not host:path
-	if len(token) >= 2 && token[1] == ':' && ((token[0] >= 'A' && token[0] <= 'Z') || (token[0] >= 'a' && token[0] <= 'z')) {
-		if len(token) == 2 || token[2] == '/' || token[2] == '\\' {
+	// Drive-qualified forms ("C:", "C:/...", "C:\...") are local paths on
+	// every platform (upstream ParseTransferTarget contract: a remote host
+	// never looks like a single drive letter followed by a path separator).
+	// Bare drive-relative paths ("C:foo.txt") are additionally local on
+	// Windows, where they must not be mistaken for host "C".
+	if isWindowsDrivePath(token) {
+		if len(token) == 2 || token[2] == '/' || token[2] == '\\' || goos == "windows" {
 			return "", "", false
 		}
 	}
@@ -41,6 +52,16 @@ func ParseTransferTarget(token string) (host, remotePath string, ok bool) {
 	return host, remotePath, true
 }
 
+// isWindowsDrivePath reports whether token starts with a Windows drive
+// designator (e.g. C:\, C:/, C:, C:relative/path).
+func isWindowsDrivePath(token string) bool {
+	if len(token) < 2 || token[1] != ':' {
+		return false
+	}
+	c := token[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
 func progressPrinter(label string) func(transferred, total int64) {
 	return func(transferred, total int64) {
 		if total <= 0 {
@@ -56,7 +77,17 @@ func finishProgress() {
 	fmt.Fprintln(os.Stderr)
 }
 
-func connectTransferClient(hostName string) (*sftpconfig.SFTPClient, error) {
+// transferClient is the subset of *sftpconfig.SFTPClient used by put/get.
+// Keeping it behind an interface makes the CLI path normalization testable
+// without a live SSH server.
+type transferClient interface {
+	Stat(string) (os.FileInfo, error)
+	UploadPath(context.Context, string, string, sftpconfig.ProgressFunc) error
+	DownloadPath(context.Context, string, string, sftpconfig.ProgressFunc) error
+	Close() error
+}
+
+var connectTransferClient = func(hostName string) (transferClient, error) {
 	return dialSFTPClient(hostName)
 }
 
@@ -134,7 +165,12 @@ func runPut(hostName, localPath, remotePath string) {
 
 	// If remote ends with / or local is a dir without explicit remote file name, join basename.
 	if info.IsDir() {
-		remotePath = strings.TrimRight(remotePath, "/")
+		// Clean instead of TrimRight: trimming "/" left an empty remote path,
+		// so uploading a directory to "/" silently landed in the SFTP home
+		// directory instead of the filesystem root. path.Clean preserves "/".
+		if remotePath != "" {
+			remotePath = path.Clean(remotePath)
+		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		remotePath = path.Join(remotePath, filepath.Base(localPath))
 	}
@@ -164,7 +200,13 @@ func runGet(hostName, remotePath, localPath string) {
 	}
 
 	if info.IsDir() {
-		localPath = strings.TrimRight(localPath, string(os.PathSeparator))
+		// Clean instead of TrimRight: trimming "/" (or "C:\") reduced a root
+		// directory to "" (or "C:", the current directory on that drive), so
+		// downloading a directory to the root failed or wrote to the wrong
+		// place. filepath.Clean preserves the platform's root path.
+		if localPath != "" {
+			localPath = filepath.Clean(localPath)
+		}
 	} else if strings.HasSuffix(localPath, "/") || strings.HasSuffix(localPath, string(os.PathSeparator)) {
 		localPath = filepath.Join(localPath, path.Base(remotePath))
 	}

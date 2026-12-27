@@ -61,24 +61,10 @@ Examples:
 		}
 		var data []byte
 		if fileInfo.IsDir() {
-			entries, readErr := os.ReadDir(file)
+			var readErr error
+			data, readErr = readImportDirData(file)
 			if readErr != nil {
 				log.Fatalf("%s: %v", i18n.T("import.err_read"), readErr)
-			}
-			var jsonItems []json.RawMessage
-			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
-					continue
-				}
-				content, readItemErr := os.ReadFile(filepath.Join(file, entry.Name()))
-				if readItemErr == nil && len(bytes.TrimSpace(content)) > 0 {
-					jsonItems = append(jsonItems, json.RawMessage(content))
-				}
-			}
-			if len(jsonItems) == 0 {
-				data = []byte("[]")
-			} else {
-				data, _ = json.Marshal(jsonItems)
 			}
 		} else {
 			data, err = os.ReadFile(file)
@@ -128,6 +114,73 @@ Examples:
 		}
 		fmt.Println(i18n.T("import.passwords_note"))
 	},
+}
+
+// importWrapperKeys lists the container keys used by wrapped JSON exports
+// (FinalShell, Termius and generic JSON). A directory of exports can contain
+// a different wrapper per file, so the CLI flattens them into one host array
+// before handing the data to the source parser.
+var importWrapperKeys = []string{"connections", "conn", "hosts", "items", "servers", "nodes"}
+
+// flattenImportJSONItems normalizes one JSON file into a list of host objects.
+// Files may hold a top-level array, a single host object, or a wrapped export
+// such as {"connections":[...]} / {"items":[...]}. Leaving a wrapper intact
+// inside an array makes every source parser decode it as an empty host, so a
+// directory of wrapped exports silently imported zero hosts.
+func flattenImportJSONItems(content []byte) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(trimmed, &list); err == nil {
+		return list, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, err
+	}
+	for _, key := range importWrapperKeys {
+		raw, ok := obj[key]
+		if !ok {
+			continue
+		}
+		var wrapped []json.RawMessage
+		if err := json.Unmarshal(raw, &wrapped); err == nil && len(wrapped) > 0 {
+			return wrapped, nil
+		}
+	}
+	return []json.RawMessage{json.RawMessage(trimmed)}, nil
+}
+
+// readImportDirData combines all *.json files in dir into a flat JSON array of
+// host objects. Parse/read failures are reported with the offending file name
+// instead of silently skipping the file and importing nothing.
+func readImportDirData(dir string) ([]byte, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var items []json.RawMessage
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		content, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, fmt.Errorf("read %s: %w", path, readErr)
+		}
+		flat, flatErr := flattenImportJSONItems(content)
+		if flatErr != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, flatErr)
+		}
+		items = append(items, flat...)
+	}
+	if len(items) == 0 {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(items)
 }
 
 func init() {

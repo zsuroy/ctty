@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 func getHomeDir() (string, error) {
@@ -177,25 +178,32 @@ func backupConfig(configPath string) error {
 	filename := filepath.Base(configPath)
 	backupPath := filepath.Join(backupDir, filename+".backup")
 
-	// Copy file
-	src, err := os.Open(configPath)
+	// Read the source first, then publish the backup atomically. Copying via
+	// os.Create truncated the previous .backup before the first byte was read:
+	// a disk-full error or a read/write failure mid-copy destroyed the only
+	// known-good recovery copy of ~/.ssh/config. AtomicWriteFile also sets
+	// 0600 on the staging file before any bytes are written, so the backup is
+	// never observable with permissive permissions.
+	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	return AtomicWriteFile(backupPath, data, 0600)
+}
 
-	dst, err := os.Create(backupPath)
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-
-	if _, err = io.Copy(dst, src); err != nil {
-		return err
-	}
-
-	// Set appropriate permissions
-	return os.Chmod(backupPath, 0600)
+// isTagComment reports whether line is one of the tag-comment spellings ctty
+// accepts. The config reader has always been case-insensitive here (# Tags:,
+// # tags:, #tag:, # Tag:, ...), and ctty's own SSH export writes lowercase
+// "# tags:". Every reader and writer must agree on that set: the edit/delete
+// routines used a case-sensitive "# Tags:" check, so a host carrying any other
+// spelling could never have its tags replaced, and deleting such a host left
+// the comment orphaned to be picked up by the following host.
+func isTagComment(line string) bool {
+	lower := strings.ToLower(strings.TrimSpace(line))
+	return strings.HasPrefix(lower, "# tags:") ||
+		strings.HasPrefix(lower, "# tag:") ||
+		strings.HasPrefix(lower, "#tags:") ||
+		strings.HasPrefix(lower, "#tag:")
 }
 
 // ParseSSHConfig parses the SSH config file and returns the list of hosts
@@ -274,8 +282,7 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 		}
 
 		// Check for tags comment (supports # Tags:, # tags:, # Tag:, # tag:, #tags:, #tag:)
-		lineLower := strings.ToLower(line)
-		if strings.HasPrefix(lineLower, "# tags:") || strings.HasPrefix(lineLower, "# tag:") || strings.HasPrefix(lineLower, "#tags:") || strings.HasPrefix(lineLower, "#tag:") {
+		if isTagComment(line) {
 			var tagsStr string
 			if idx := strings.Index(line, ":"); idx != -1 {
 				tagsStr = strings.TrimSpace(line[idx+1:])
@@ -300,12 +307,39 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 
 		// Split line into words
 		parts := strings.Fields(line)
-		if len(parts) < 2 {
+		if len(parts) == 0 {
+			continue
+		}
+		// A lone word without a value or an '=' carries no option. Keep
+		// "Key=value" single tokens (e.g. ProxyCommand=none) parseable.
+		if len(parts) == 1 && !strings.Contains(parts[0], "=") {
 			continue
 		}
 
+		// Preserve the original whitespace-normalized option text so any
+		// unrecognized keyword is written back unchanged.
+		optLine := strings.Join(parts, " ")
+
 		key := strings.ToLower(parts[0])
 		value := strings.Join(parts[1:], " ")
+
+		// OpenSSH accepts both "Keyword value" and "Keyword=value", and
+		// ctty's own host writers emit the '=' form for ProxyCommand (as do
+		// the update paths for several other options). Without this the
+		// first token becomes "proxycommand=ssh" and the whole command lands
+		// in Options, silently clearing the typed field on the next read or
+		// edit. Split on the FIRST '=' only, so values containing '=' (e.g.
+		// SetEnv FOO=bar) are preserved.
+		if eq := strings.IndexByte(parts[0], '='); eq > 0 {
+			key = strings.ToLower(parts[0][:eq])
+			if tail := parts[0][eq+1:]; tail != "" {
+				if value != "" {
+					value = tail + " " + value
+				} else {
+					value = tail
+				}
+			}
+		}
 
 		switch key {
 		case "include":
@@ -412,11 +446,12 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 		default:
 			// Handle other SSH options
 			if currentHost != nil && strings.TrimSpace(line) != "" {
-				// Store options in config format (key value), not command format
+				// Store the original text so unknown options round-trip
+				// unchanged (including any "Key=value" spelling).
 				if currentHost.Options == "" {
-					currentHost.Options = parts[0] + " " + value
+					currentHost.Options = optLine
 				} else {
-					currentHost.Options += "\n" + parts[0] + " " + value
+					currentHost.Options += "\n" + optLine
 				}
 			}
 		}
@@ -568,14 +603,18 @@ func hasNonSSHContent(filePath string) bool {
 
 	content := strings.ToLower(string(buffer[:n]))
 
-	// Check for common non-SSH file indicators
+	// Check for common non-SSH file indicators. Every entry must be lowercase:
+	// `content` was lowercased above, so an uppercase indicator can never match.
+	// The SQL keywords used to be capitalised here and were effectively dead,
+	// letting an SQL dump picked up by an `Include config.d/*` glob be parsed as
+	// SSH config (yielding bogus hosts/options).
 	nonSSHIndicators := []string{
 		"<!doctype", "<html>", "<xml>", "<?xml",
 		"#!/bin/", "#!/usr/bin/",
 		"# readme", "# documentation", "# license",
 		"package main", "function ", "class ", "def ",
 		"import ", "require ", "#include",
-		"SELECT ", "INSERT ", "UPDATE ", "DELETE ",
+		"select ", "insert ", "update ", "delete ",
 	}
 
 	for _, indicator := range nonSSHIndicators {
@@ -592,6 +631,95 @@ func getMainConfigPath() string {
 	configPath, _ := GetDefaultSSHConfigPath()
 	absPath, _ := filepath.Abs(configPath)
 	return absPath
+}
+
+// hasConfigControlChars reports whether s contains a control character —
+// newline, carriage return, tab, NUL, DEL or any C0/C1 code point. ctty writes
+// host fields verbatim onto single "Keyword value" lines of ssh_config, so a
+// control character in one of them can break out of that line and inject
+// arbitrary directives (e.g. a "\nHost evil\n  HostName attacker" value opens
+// a whole new host block). Values arrive from CLI flags, the TUI forms and
+// imports; none of them may carry a control character into the file.
+func hasConfigControlChars(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || unicode.IsControl(r)
+	})
+}
+
+// validateHostForWrite rejects a host whose fields cannot be written as safe
+// single-line ssh_config values. It is the last line of defence at the write
+// layer: validation.ValidateHost covers name/hostname/port/identity at the CLI
+// and TUI boundaries, but the free-form fields (User, ProxyJump, ProxyCommand,
+// RemoteCommand, RequestTTY, tags, Options) flow straight to the writer, and a
+// caller can also construct an SSHHost directly. Call it before ANY file is
+// touched so a rejected host leaves the config byte-for-byte unchanged.
+func validateHostForWrite(host SSHHost) error {
+	// An alias containing SSH pattern characters cannot be read back: the
+	// parser drops '*'/'?' names outright, and OpenSSH treats brackets and a
+	// leading '!' as pattern matching rather than a literal host. Quotes are
+	// stripped by the parser. A leading '-' is also unsafe: ctty passes the
+	// alias to the ssh CLI, which parses it as an option instead of a host.
+	// Refuse them here as well as at the CLI/TUI validation boundary so direct
+	// callers cannot write a phantom host or inject ssh flags.
+	if strings.HasPrefix(host.Name, "!") || strings.HasPrefix(host.Name, "-") || strings.ContainsAny(host.Name, `*?[]"`) {
+		return fmt.Errorf("invalid Host name %q: pattern characters, quotes and leading '!' or '-' are not valid aliases", host.Name)
+	}
+
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"Host name", host.Name},
+		{"HostName", host.Hostname},
+		{"User", host.User},
+		{"Port", host.Port},
+		{"IdentityFile", host.Identity},
+		{"ProxyJump", host.ProxyJump},
+		{"ProxyCommand", host.ProxyCommand},
+		{"RemoteCommand", host.RemoteCommand},
+		{"RequestTTY", host.RequestTTY},
+	}
+	for _, field := range fields {
+		if hasConfigControlChars(field.value) {
+			return fmt.Errorf("invalid %s for host %q: value contains control characters", field.name, host.Name)
+		}
+	}
+	for _, tag := range host.Tags {
+		if hasConfigControlChars(tag) {
+			return fmt.Errorf("invalid tag %q for host %q: value contains control characters", tag, host.Name)
+		}
+	}
+	// Options is the one field intentionally written across multiple lines:
+	// each option is one line. Newlines are separators there, not injection —
+	// but a control character inside a line is still unsafe, and a line that
+	// opens Host/Match/Include would restructure the file rather than set an
+	// option. Reject both, including OpenSSH's "Keyword=value" form.
+	for _, line := range strings.Split(host.Options, "\n") {
+		if hasConfigControlChars(line) {
+			return fmt.Errorf("invalid SSH option for host %q: value contains control characters", host.Name)
+		}
+		switch ConfigDirectiveKeyword(line) {
+		case "host", "match", "include":
+			return fmt.Errorf("invalid SSH option %q for host %q: structural directives cannot be host options", line, host.Name)
+		}
+	}
+	return nil
+}
+
+// ConfigDirectiveKeyword returns the lowercase ssh_config keyword for a line,
+// accepting both "Keyword value" and OpenSSH's "Keyword=value" form so a
+// structural directive cannot slip past an Options guard via '='. Exported for
+// other ctty writers (e.g. SSH-format export) that emit Options verbatim.
+func ConfigDirectiveKeyword(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	word := strings.ToLower(fields[0])
+	if eq := strings.IndexByte(word, '='); eq >= 0 {
+		return word[:eq]
+	}
+	return word
 }
 
 // formatSSHConfigValue formats a value for SSH config file, adding quotes if necessary
@@ -619,6 +747,10 @@ func AddSSHHost(host SSHHost) error {
 
 // AddSSHHostToFile adds a new SSH host to a specific config file
 func AddSSHHostToFile(host SSHHost, configPath string) error {
+	if err := validateHostForWrite(host); err != nil {
+		return err
+	}
+
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
@@ -740,46 +872,91 @@ func AddSSHHostToFile(host SSHHost, configPath string) error {
 // ParseSSHOptionsFromCommand converts SSH command line options to config format
 // Input: "-o Compression=yes -o ServerAliveInterval=60" or "ForwardX11 true" or "Compression yes"
 // Output: "Compression yes\nServerAliveInterval 60"
+// ParseSSHOptionsFromCommand converts SSH command line options to ssh_config
+// format ("-o Keyword=Value" tokens become "Keyword Value" lines).
+//
+// The two supported shapes are told apart by the trimmed input: command form
+// always starts with "-o" (both callers that produce it — optionsFromFlags in
+// cmd and the CLI edit form — emit it that way), anything else is already a
+// "Keyword value" block and is only whitespace-normalized.
+//
+// Two rules keep values intact:
+//   - only a "-o" at the start of the string or right after whitespace is a
+//     flag separator. An "-o" inside a value ("id_rsa-ops", "/tmp/foo-o-bar")
+//     is data and must survive.
+//   - only the FIRST "=" of a token separates keyword from value. Inline
+//     assignments ("ProxyCommand=FOO=bar") and base64 padding must be kept.
 func ParseSSHOptionsFromCommand(options string) string {
-	if options == "" {
+	trimmed := strings.TrimSpace(options)
+	if trimmed == "" {
 		return ""
 	}
 
-	options = strings.TrimSpace(options)
-
-	// If it doesn't contain -o, assume it's already in config format
-	if !strings.Contains(options, "-o") {
-		// Just normalize spaces and ensure newlines between options
-		lines := strings.Split(options, "\n")
-		var result []string
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			// Normalize spacing (replace multiple spaces with single space)
-			parts := strings.Fields(line)
-			if len(parts) > 0 {
-				result = append(result, strings.Join(parts, " "))
-			}
-		}
-		return strings.Join(result, "\n")
+	if !strings.HasPrefix(trimmed, "-o") {
+		return normalizeConfigOptions(trimmed)
 	}
 
+	starts := sshFlagStarts(trimmed)
 	var result []string
-	parts := strings.Split(options, "-o")
-
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
+	for i, st := range starts {
+		end := len(trimmed)
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		token := strings.TrimSpace(strings.TrimPrefix(trimmed[st:end], "-o"))
+		if token == "" {
 			continue
 		}
-
-		// Replace = with space for SSH config format
-		option := strings.ReplaceAll(part, "=", " ")
-		result = append(result, option)
+		if eq := strings.IndexByte(token, '='); eq >= 0 {
+			keyword := strings.TrimSpace(token[:eq])
+			value := strings.TrimSpace(token[eq+1:])
+			if keyword == "" {
+				continue
+			}
+			if value == "" {
+				result = append(result, keyword)
+			} else {
+				result = append(result, keyword+" "+value)
+			}
+			continue
+		}
+		// "-o Keyword Value" (space instead of "="): normalize whitespace.
+		if fields := strings.Fields(token); len(fields) > 0 {
+			result = append(result, strings.Join(fields, " "))
+		}
 	}
+	return strings.Join(result, "\n")
+}
 
+// sshFlagStarts reports the byte offset of every "-o" that begins a flag
+// token: at index 0 or directly after whitespace. A "-o" embedded in a value
+// ("id_rsa-ops") is not a separator and is left alone.
+func sshFlagStarts(s string) []int {
+	starts := make([]int, 0, strings.Count(s, "-o"))
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] != '-' || s[i+1] != 'o' {
+			continue
+		}
+		if i == 0 || isOptionWhitespace(s[i-1]) {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+func isOptionWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// normalizeConfigOptions keeps input that is already a "Keyword value" block,
+// collapsing redundant whitespace within each line.
+func normalizeConfigOptions(options string) string {
+	var result []string
+	for _, line := range strings.Split(options, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			result = append(result, strings.Join(fields, " "))
+		}
+	}
 	return strings.Join(result, "\n")
 }
 
@@ -1067,6 +1244,10 @@ func IsPartOfMultiHostDeclaration(hostName string, configPath string) (bool, []s
 
 // UpdateSSHHostInFile updates an existing SSH host configuration in a specific file
 func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) error {
+	if err := validateHostForWrite(newHost); err != nil {
+		return err
+	}
+
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
@@ -1096,7 +1277,7 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 		line := strings.TrimSpace(lines[i])
 
 		// Check for tags comment followed by Host
-		if strings.HasPrefix(line, "# Tags:") && i+1 < len(lines) {
+		if isTagComment(line) && i+1 < len(lines) {
 			nextLine := strings.TrimSpace(lines[i+1])
 
 			// Check if this is a Host line that contains our target host
@@ -1412,7 +1593,7 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return AtomicWriteFile(configPath, []byte(newContent), 0600)
 }
 
 // DeleteSSHHost removes an SSH host configuration from the config file
@@ -1462,7 +1643,7 @@ func DeleteSSHHostFromFileWithLine(hostName, configPath string, targetLineNumber
 		line := strings.TrimSpace(lines[i])
 
 		// Check for tags comment followed by Host
-		if strings.HasPrefix(line, "# Tags:") && i+1 < len(lines) {
+		if isTagComment(line) && i+1 < len(lines) {
 			nextLine := strings.TrimSpace(lines[i+1])
 			nextLineNumber := i + 2 // The Host line is at i+1, so its 1-indexed number is i+2
 
@@ -1647,7 +1828,7 @@ func DeleteSSHHostFromFileWithLine(hostName, configPath string, targetLineNumber
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return AtomicWriteFile(configPath, []byte(newContent), 0600)
 }
 
 // FindHostInAllConfigs finds a host in all configuration files and returns the host with its source file
@@ -1851,6 +2032,17 @@ func GetConfigFilesExcludingCurrent(hostName string, baseConfigFile string) ([]s
 
 // UpdateMultiHostBlock updates a multi-host block configuration
 func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSHHost, configPath string) error {
+	// Validate the shared block fields plus every new alias. The names are
+	// written verbatim onto "Host ..." lines too, so a newline in one of them
+	// could open an extra directive before any file is touched.
+	check := commonProperties
+	for _, name := range newHosts {
+		check.Name = name
+		if err := validateHostForWrite(check); err != nil {
+			return err
+		}
+	}
+
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
@@ -1874,7 +2066,7 @@ func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSH
 		line := strings.TrimSpace(lines[i])
 
 		// Check for tags comment followed by Host
-		if strings.HasPrefix(line, "# Tags:") && i+1 < len(lines) {
+		if isTagComment(line) && i+1 < len(lines) {
 			nextLine := strings.TrimSpace(lines[i+1])
 
 			// Check if this is a Host line that contains any of our original hosts
@@ -2065,7 +2257,7 @@ func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSH
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return AtomicWriteFile(configPath, []byte(newContent), 0600)
 }
 
 // HostHasTag reports whether the given tag list contains the target tag

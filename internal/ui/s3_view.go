@@ -50,6 +50,7 @@ type s3FormModel struct {
 	table      table.Model // remote table
 	localTbl   table.Model
 	entries    []s3client.RemoteEntry
+	sortMode   remoteSortMode
 	cwd        string // remote path: "" (buckets), "bucket", "bucket/prefix"
 	localCwd   string
 	selection  fileSelection
@@ -504,6 +505,12 @@ func (m *s3FormModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.localTbl.Blur()
 		return m, textinput.Blink
 
+	case "s":
+		m.sortMode = (m.sortMode + 1) % 3
+		m.sortEntries()
+		m.updateRemoteRows()
+		resetTableCursor(&m.table)
+		return m, m.setStatus(i18n.T("remote.sort_toast", m.sortMode.label()))
 	case "r":
 		if m.focusLocal {
 			m.refreshLocal()
@@ -593,22 +600,23 @@ func (m *s3FormModel) toggleLayout() (tea.Model, tea.Cmd) {
 	m.updateRemoteRows()
 	m.updateLocalRows()
 	m.clampActiveCursor()
-	persistS3Layout(m.layout)
 	name := i18n.T("s3.layout_dual")
 	if m.layout == config.S3LayoutSingle {
 		name = i18n.T("s3.layout_single")
 	}
-	return m, m.setStatus(fmt.Sprintf(i18n.T("s3.layout_status"), name))
+	status := fmt.Sprintf(i18n.T("s3.layout_status"), name)
+	if err := persistS3Layout(m.layout); err != nil {
+		status = fmt.Sprintf("failed to save layout preference: %v", err)
+	}
+	return m, m.setStatus(status)
 }
 
-func persistS3Layout(layout config.S3Layout) {
-	cfg, err := config.LoadAppConfig()
-	if err != nil || cfg == nil {
-		fallback := config.GetDefaultAppConfig()
-		cfg = &fallback
-	}
-	cfg.S3Layout = config.NormalizeS3Layout(layout)
-	_ = config.SaveAppConfig(cfg)
+// persistS3Layout writes the chosen layout to ~/.config/ctty/config.json.
+// On a load or save error it leaves the file untouched and returns the error.
+func persistS3Layout(layout config.S3Layout) error {
+	return persistLayoutPreference(func(cfg *config.AppConfig) {
+		cfg.S3Layout = config.NormalizeS3Layout(layout)
+	})
 }
 
 func (m *s3FormModel) handleLocalEnter() (tea.Model, tea.Cmd) {
@@ -1193,12 +1201,11 @@ func (m *s3FormModel) statusActive() bool {
 }
 
 func (m *s3FormModel) sortEntries() {
-	sort.Slice(m.entries, func(i, j int) bool {
-		if m.entries[i].IsDir != m.entries[j].IsDir {
-			return m.entries[i].IsDir
-		}
-		return strings.ToLower(m.entries[i].Name) < strings.ToLower(m.entries[j].Name)
-	})
+	sortRemoteEntries(m.entries, m.sortMode,
+		func(e s3client.RemoteEntry) bool { return e.IsDir },
+		func(e s3client.RemoteEntry) string { return e.Name },
+		func(e s3client.RemoteEntry) int64 { return e.Size },
+		func(e s3client.RemoteEntry) time.Time { return e.ModTime })
 }
 
 func (m *s3FormModel) refreshLocal() {

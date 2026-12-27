@@ -15,6 +15,7 @@ import (
 var (
 	// outputFormat defines the output format (table, json, simple)
 	outputFormat string
+	searchJSON   bool
 	// tagsOnly limits search to tags only
 	tagsOnly bool
 	// namesOnly limits search to host names only
@@ -85,7 +86,7 @@ func runSearch(cmd *cobra.Command, args []string) {
 	}
 
 	// Output results in specified format
-	switch outputFormat {
+	switch normalizeOutputFormat(outputFormat, searchJSON) {
 	case "json":
 		outputJSON(filteredHosts)
 	case "simple":
@@ -270,6 +271,15 @@ func init() {
 
 	// Add flags
 	searchCmd.Flags().StringVarP(&outputFormat, "format", "f", "table", "Output format (table, json, simple)")
+	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	searchCmd.Flags().BoolVar(&tagsOnly, "tags", false, "Search only in tags")
 	searchCmd.Flags().BoolVar(&namesOnly, "names", false, "Search only in host names")
+
+	// --tags and --names each disable the other field, so passing both used
+	// to match nothing and look like a failed search. Reject the combination
+	// with an explicit error instead.
+	searchCmd.MarkFlagsMutuallyExclusive("tags", "names")
+
+	// RegisterFlagCompletionFunc needs the flags to exist first.
+	registerSearchCompletion(searchCmd)
 }

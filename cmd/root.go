@@ -94,35 +94,7 @@ Examples:
 	},
 	// ValidArgsFunction provides shell completion for host names
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		// Only complete the first positional argument (host name)
-		if len(args) != 0 {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
-
-		var hosts []config.SSHHost
-		var err error
-
-		if configFile != "" {
-			hosts, err = config.ParseSSHConfigFile(configFile)
-		} else {
-			hosts, err = config.ParseSSHConfig()
-		}
-
-		if err != nil {
-			return nil, cobra.ShellCompDirectiveError
-		}
-
-		hosts = config.FilterVisibleHosts(hosts)
-
-		var completions []string
-		toCompleteLower := strings.ToLower(toComplete)
-		for _, host := range hosts {
-			if strings.HasPrefix(strings.ToLower(host.Name), toCompleteLower) {
-				completions = append(completions, host.Name)
-			}
-		}
-
-		return completions, cobra.ShellCompDirectiveNoFileComp
+		return completeSingleHostName(args, toComplete, realHostCompletionLoader)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -242,7 +214,9 @@ func connectToHostWithDeps(hostName string, remoteCommand []string, quiet bool, 
 		args = append(args, "-t")
 	}
 
-	args = append(args, hostName)
+	// '--' ends ssh option parsing so a legacy/imported alias starting with
+	// '-' is always treated as the destination host, never as an ssh flag.
+	args = append(args, "--", hostName)
 
 	if len(remoteCommand) > 0 {
 		args = append(args, remoteCommand...)
@@ -250,18 +224,10 @@ func connectToHostWithDeps(hostName string, remoteCommand []string, quiet bool, 
 		fmt.Fprintf(errOut, "Connecting to %s...\n", hostName)
 	}
 
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
-		}
-	}
+	// AskpassEnv strips any SSH_ASKPASS/SSH_ASKPASS_REQUIRE/CTTY_ASKPASS_TOKEN
+	// inherited from the shell before injecting ctty's own, so a stale value
+	// cannot win on Unix where getenv returns the first match in execve's env.
+	env := credential.AskpassEnv(os.Environ(), hostName)
 
 	return runSSH(args, env, errOut)
 }

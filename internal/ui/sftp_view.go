@@ -54,6 +54,7 @@ type sftpFormModel struct {
 	remoteTbl  table.Model
 	localTbl   table.Model
 	entries    []sftpconfig.RemoteEntry
+	sortMode   remoteSortMode
 	cwd        string // current working directory on remote
 	mode       sftpMode
 	ready      bool
@@ -817,6 +818,13 @@ func (m *sftpFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "v", "V":
 		return m.toggleLayout()
+	case "s":
+		m.sortMode = (m.sortMode + 1) % 3
+		m.sortEntries()
+		m.updateRemoteRows()
+		resetTableCursor(&m.remoteTbl)
+		m.setStatus(i18n.T("remote.sort_toast", m.sortMode.label()))
+		return m, nil
 	case "r":
 		if m.transferring {
 			return m, m.busyStatus()
@@ -1229,12 +1237,11 @@ func (m *sftpFormModel) filteredLocal() []string {
 }
 
 func (m *sftpFormModel) sortEntries() {
-	sort.Slice(m.entries, func(i, j int) bool {
-		if m.entries[i].IsDir != m.entries[j].IsDir {
-			return m.entries[i].IsDir
-		}
-		return m.entries[i].Name < m.entries[j].Name
-	})
+	sortRemoteEntries(m.entries, m.sortMode,
+		func(e sftpconfig.RemoteEntry) bool { return e.IsDir },
+		func(e sftpconfig.RemoteEntry) string { return e.Name },
+		func(e sftpconfig.RemoteEntry) int64 { return e.Size },
+		func(e sftpconfig.RemoteEntry) time.Time { return e.ModTime })
 }
 
 func (m *sftpFormModel) refreshLocal() {
@@ -1546,25 +1553,24 @@ func (m *sftpFormModel) toggleLayout() (tea.Model, tea.Cmd) {
 	m.updateRemoteRows()
 	m.updateLocalRows()
 	m.clampActiveCursor()
-	persistSFTPLayout(m.layout)
 	name := i18n.T("sftp.layout_dual")
 	if m.layout == config.SFTPLayoutSingle {
 		name = i18n.T("sftp.layout_single")
 	}
-	m.setStatus(i18n.T("sftp.layout_status", name))
+	status := i18n.T("sftp.layout_status", name)
+	if err := persistSFTPLayout(m.layout); err != nil {
+		status = fmt.Sprintf("failed to save layout preference: %v", err)
+	}
+	m.setStatus(status)
 	return m, nil
 }
 
 // persistSFTPLayout writes the chosen layout to ~/.config/ctty/config.json.
-// Failures are silent — the in-memory layout still applies for this session.
-func persistSFTPLayout(layout config.SFTPLayout) {
-	cfg, err := config.LoadAppConfig()
-	if err != nil || cfg == nil {
-		fallback := config.GetDefaultAppConfig()
-		cfg = &fallback
-	}
-	cfg.SFTPLayout = config.NormalizeSFTPLayout(layout)
-	_ = config.SaveAppConfig(cfg)
+// On a load or save error it leaves the file untouched and returns the error.
+func persistSFTPLayout(layout config.SFTPLayout) error {
+	return persistLayoutPreference(func(cfg *config.AppConfig) {
+		cfg.SFTPLayout = config.NormalizeSFTPLayout(layout)
+	})
 }
 
 func (m *sftpFormModel) focusLabel(local bool) string {

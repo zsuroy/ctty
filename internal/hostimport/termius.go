@@ -77,24 +77,26 @@ type termiusSSHConfig struct {
 func (Termius) Parse(jsonBytes []byte) ([]config.SSHHost, error) {
 	var rawList []termiusRawHost
 
-	// Try top-level array first
-	if err := json.Unmarshal(jsonBytes, &rawList); err != nil {
-		// Try wrapped object {"hosts": [...]}
-		var wrapped struct {
-			Hosts []termiusRawHost `json:"hosts"`
-		}
-		if err2 := json.Unmarshal(jsonBytes, &wrapped); err2 != nil {
-			// Try wrapped object {"items": [...]}
-			var wrappedItems struct {
-				Items []termiusRawHost `json:"items"`
-			}
-			if err3 := json.Unmarshal(jsonBytes, &wrappedItems); err3 != nil {
-				return nil, fmt.Errorf("parse termius export: %w", err)
-			}
-			rawList = wrappedItems.Items
-		} else {
+	// Inspect both wrapper keys together before deciding the top-level shape.
+	// encoding/json silently ignores unknown fields, so unmarshalling
+	// {"items": [...]} into a struct that only knows "hosts" would "succeed"
+	// with an empty Hosts slice — making the "items" fallback unreachable and
+	// silently importing zero hosts. Check the wrapper keys by length, like
+	// the generic JSON importer does.
+	var wrapped struct {
+		Hosts []termiusRawHost `json:"hosts"`
+		Items []termiusRawHost `json:"items"`
+	}
+	if err := json.Unmarshal(jsonBytes, &wrapped); err == nil {
+		if len(wrapped.Hosts) > 0 {
 			rawList = wrapped.Hosts
+		} else if len(wrapped.Items) > 0 {
+			rawList = wrapped.Items
 		}
+	} else if err := json.Unmarshal(jsonBytes, &rawList); err != nil {
+		// A top-level array: the struct decode above fails on an array, so
+		// fall back to decoding the whole document as the list.
+		return nil, fmt.Errorf("parse termius export: %w", err)
 	}
 
 	used := map[string]bool{}

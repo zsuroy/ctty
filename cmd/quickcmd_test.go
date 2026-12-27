@@ -1,12 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/zsuroy/ctty/internal/serialconfig"
 )
 
@@ -119,6 +124,7 @@ func TestQuickCmdSetFields(t *testing.T) {
 
 	quickSetLabel = "renamed"
 	quickSetHex = "true"
+	quickSetValue = "0A" // flipping to hex needs a decodable payload
 	if err := runQuickCmd(m.store(), "set", []string{"2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +274,48 @@ func TestQuickCmdImportExport(t *testing.T) {
 	}
 }
 
+// TestQuickCmdImportWithUnreadableStore proves that `import` replaces the
+// whole slot set and therefore must not depend on reading the current file.
+// A corrupt serial-quick.json is exactly when an operator reaches for import
+// to repair it, so a load failure there must not abort the operation.
+func TestQuickCmdImportWithUnreadableStore(t *testing.T) {
+	dir := t.TempDir()
+	importPath := filepath.Join(dir, "slots.json")
+	payload := []quickCmdSlot{
+		{Label: "AT", Value: "AT", Hex: false},
+		{Label: "MODBUS", Value: "01 03", Hex: true},
+	}
+	data, _ := json.Marshal(payload)
+	if err := os.WriteFile(importPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	resetQuickFlags()
+	// A store whose load fails emulates a corrupt on-disk quick-command file.
+	corrupt := quickStore{
+		name: "serial",
+		load: func() ([]quickCmdSlot, error) {
+			return nil, fmt.Errorf("parsing quick commands: invalid character")
+		},
+	}
+	var saved []quickCmdSlot
+	corrupt.save = func(s []quickCmdSlot) error {
+		saved = cloneSlots(s)
+		return nil
+	}
+
+	if err := runQuickCmd(corrupt, "import", []string{importPath}); err != nil {
+		t.Fatalf("import must work with an unreadable current config: %v", err)
+	}
+	want := []quickCmdSlot{
+		{Index: 0, Label: "AT", Value: "AT", Hex: false},
+		{Index: 1, Label: "MODBUS", Value: "01 03", Hex: true},
+	}
+	if !reflect.DeepEqual(saved, want) {
+		t.Fatalf("import saved %+v, want %+v", saved, want)
+	}
+}
+
 func TestQuickCmdUnknownProtocolAndAction(t *testing.T) {
 	resetQuickFlags()
 	if _, err := storeFor("nope"); err == nil {
@@ -276,5 +324,165 @@ func TestQuickCmdUnknownProtocolAndAction(t *testing.T) {
 	m := &memQuickStore{name: "serial", slots: seedSlots(1)}
 	if err := runQuickCmd(m.store(), "bogus", nil); err == nil {
 		t.Fatal("unknown action should fail")
+	}
+}
+
+func TestQuickcmdCompletionFor(t *testing.T) {
+	seed := []quickCmdSlot{
+		{Index: 0, Label: "AT", Value: "AT"},
+		{Index: 1, Label: "MODBUS", Value: "01 03", Hex: true},
+		{Index: 2, Label: "", Value: "+++"},
+	}
+	load := func(protocol string) ([]quickCmdSlot, error) { return seed, nil }
+
+	tests := []struct {
+		name      string
+		args      []string
+		prefix    string
+		want      []string
+		directive cobra.ShellCompDirective
+	}{
+		{
+			name: "protocol empty prefix", args: nil, prefix: "",
+			want: []string{"serial", "telnet"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "protocol filtered", args: nil, prefix: "S",
+			want: []string{"serial"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "action empty prefix", args: []string{"serial"}, prefix: "",
+			want: []string{"list", "add", "set", "rm", "import", "export"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "action filtered", args: []string{"telnet"}, prefix: "ex",
+			want: []string{"export"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "set slots carry labels", args: []string{"serial", "set"}, prefix: "",
+			want: []string{"1\tAT", "2\tMODBUS", "3"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "rm slots filtered by number", args: []string{"telnet", "rm"}, prefix: "2",
+			want: []string{"2\tMODBUS"}, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "import completes files", args: []string{"serial", "import"}, prefix: "",
+			want: nil, directive: cobra.ShellCompDirectiveDefault,
+		},
+		{
+			name: "add takes free-form label", args: []string{"serial", "add"}, prefix: "",
+			want: nil, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name: "no completion past slot", args: []string{"serial", "set", "1"}, prefix: "",
+			want: nil, directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, directive := quickcmdCompletionFor(tt.args, tt.prefix, load)
+			if directive != tt.directive {
+				t.Errorf("directive = %v, want %v", directive, tt.directive)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("completions = %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("completions[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestQuickcmdCompletionSlotLoadError(t *testing.T) {
+	load := func(string) ([]quickCmdSlot, error) { return nil, fmt.Errorf("boom") }
+	got, directive := quickcmdCompletionFor([]string{"serial", "set"}, "", load)
+	if got != nil || directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Fatalf("load error should yield no completions without file fallback, got %v / %v", got, directive)
+	}
+}
+
+func TestQuickcmdCompletionRegistered(t *testing.T) {
+	if quickcmdCmd.ValidArgsFunction == nil {
+		t.Fatal("quickcmd command should register a ValidArgsFunction")
+	}
+	// Cobra V2 bash scripts complete dynamically through __complete, so the
+	// command name is not written into the script. Exercise that callback
+	// instead: it is what a shell actually invokes on Tab.
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+
+	got := runDynamicCompletion(t, "quickcmd", "")
+	if !strings.Contains(got, "serial") || !strings.Contains(got, "telnet") {
+		t.Errorf("__complete quickcmd should offer protocols, got:\n%s", got)
+	}
+	got = runDynamicCompletion(t, "quickcmd", "serial", "")
+	for _, action := range quickcmdActions {
+		if !strings.Contains(got, action+"\n") {
+			t.Errorf("__complete quickcmd serial should offer %q, got:\n%s", action, got)
+		}
+	}
+}
+
+// runDynamicCompletion drives Cobra's hidden __complete command and returns
+// its stdout. It captures the pipe while Execute runs, since the written
+// completions can exceed the OS pipe buffer.
+func runDynamicCompletion(t *testing.T, args ...string) string {
+	t.Helper()
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	var buf bytes.Buffer
+	readDone := make(chan error, 1)
+	go func() { _, err := io.Copy(&buf, r); readDone <- err }()
+
+	RootCmd.SetArgs(append([]string{"__complete"}, args...))
+	executeErr := RootCmd.Execute()
+
+	_ = w.Close()
+	os.Stdout = oldStdout
+	if err := <-readDone; err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	if executeErr != nil {
+		t.Fatalf("__complete %v: %v", args, executeErr)
+	}
+	return buf.String()
+}
+
+func TestQuickcmdFlagCompletions(t *testing.T) {
+	formatFn, ok := quickcmdCmd.GetFlagCompletionFunc("format")
+	if !ok || formatFn == nil {
+		t.Fatal("format flag should have a completion func")
+	}
+	got, directive := formatFn(quickcmdCmd, nil, "")
+	if len(got) != 1 || got[0] != "json" || directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("--format completion = %v, %v", got, directive)
+	}
+	if got, _ := formatFn(quickcmdCmd, nil, "x"); len(got) != 0 {
+		t.Errorf("--format 'x' should complete to nothing, got %v", got)
+	}
+
+	hexFn, ok := quickcmdCmd.GetFlagCompletionFunc("hex-mode")
+	if !ok || hexFn == nil {
+		t.Fatal("hex-mode flag should have a completion func")
+	}
+	got, directive = hexFn(quickcmdCmd, nil, "f")
+	if len(got) != 1 || got[0] != "false" || directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("--hex-mode prefix f = %v, want [false]", got)
+	}
+	got, _ = hexFn(quickcmdCmd, nil, "t")
+	if len(got) != 1 || got[0] != "true" {
+		t.Errorf("--hex-mode prefix t = %v, want [true]", got)
 	}
 }

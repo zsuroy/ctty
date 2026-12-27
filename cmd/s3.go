@@ -18,7 +18,9 @@ import (
 
 var (
 	s3Format      string
+	s3JSON        bool
 	s3LsFormat    string
+	s3LsJSON      bool
 	s3RmRecursive bool
 )
 
@@ -181,7 +183,7 @@ func runS3Search(query string) {
 func runS3Info(name string) {
 	site, ok := s3config.Find(name)
 	if !ok {
-		if s3Format == "json" {
+		if normalizeOutputFormat(s3Format, s3JSON) == "json" {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
 				"ok": false, "error": "NOT_FOUND", "name": name,
 			})
@@ -190,7 +192,7 @@ func runS3Info(name string) {
 		}
 		os.Exit(2)
 	}
-	if s3Format == "json" {
+	if normalizeOutputFormat(s3Format, s3JSON) == "json" {
 		_ = json.NewEncoder(os.Stdout).Encode(site)
 		return
 	}
@@ -218,7 +220,7 @@ func runS3Info(name string) {
 }
 
 func outputS3Sites(sites []s3config.S3Site) {
-	if s3Format == "json" {
+	if normalizeOutputFormat(s3Format, s3JSON) == "json" {
 		if sites == nil {
 			sites = []s3config.S3Site{}
 		}
@@ -245,6 +247,21 @@ func outputS3Sites(sites []s3config.S3Site) {
 }
 
 // --- headless S3 operations ---
+
+// s3TransferClient is the subset of *s3client.Client used by get/put.
+// Keeping it behind an interface makes CLI path normalization testable
+// without a live S3 service.
+type s3TransferClient interface {
+	IsRemoteDir(context.Context, string) (bool, error)
+	UploadPath(context.Context, string, string, func(done, total int64)) error
+	DownloadPath(context.Context, string, string, func(done, total int64)) error
+	Close() error
+}
+
+var connectS3TransferClient = func(siteName string) (s3TransferClient, error) {
+	client, _ := connectS3Client(siteName)
+	return client, nil
+}
 
 func connectS3Client(siteName string) (*s3client.Client, s3config.S3Site) {
 	site, ok := s3config.Find(siteName)
@@ -301,7 +318,7 @@ Example:
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		if s3LsFormat == "json" {
+		if normalizeOutputFormat(s3LsFormat, s3LsJSON) == "json" {
 			if entries == nil {
 				entries = []s3client.RemoteEntry{}
 			}
@@ -437,12 +454,22 @@ func s3SiteCompletionFirstArg(cmd *cobra.Command, args []string, toComplete stri
 }
 
 func runS3Get(siteName, remotePath, localPath string) {
-	client, _ := connectS3Client(siteName)
+	client, err := connectS3TransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	isDir, err := client.IsRemoteDir(context.Background(), remotePath)
 	if err == nil && isDir {
-		localPath = strings.TrimRight(localPath, string(os.PathSeparator))
+		// Clean instead of TrimRight: trimming "/" (or "C:\") reduced a root
+		// directory to "" (or "C:", the current directory on that drive), so
+		// downloading a directory to the root failed or wrote to the wrong
+		// place. filepath.Clean preserves the platform's root path.
+		if localPath != "" {
+			localPath = filepath.Clean(localPath)
+		}
 	} else if strings.HasSuffix(localPath, "/") || strings.HasSuffix(localPath, string(os.PathSeparator)) {
 		localPath = filepath.Join(localPath, path.Base(remotePath))
 	}
@@ -459,7 +486,11 @@ func runS3Get(siteName, remotePath, localPath string) {
 }
 
 func runS3Put(siteName, localPath, remotePath string) {
-	client, _ := connectS3Client(siteName)
+	client, err := connectS3TransferClient(siteName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	defer client.Close()
 
 	info, err := os.Stat(localPath)
@@ -468,7 +499,13 @@ func runS3Put(siteName, localPath, remotePath string) {
 		os.Exit(1)
 	}
 	if info.IsDir() {
-		remotePath = strings.TrimRight(remotePath, "/")
+		// Clean instead of TrimRight: trimming "/" left an empty remote path,
+		// so uploading a directory to "/" silently landed in the bucket root or
+		// the site's home directory instead of the filesystem root. path.Clean
+		// preserves "/".
+		if remotePath != "" {
+			remotePath = path.Clean(remotePath)
+		}
 	} else if strings.HasSuffix(remotePath, "/") {
 		remotePath = path.Join(remotePath, filepath.Base(localPath))
 	}
@@ -487,7 +524,11 @@ func runS3Put(siteName, localPath, remotePath string) {
 func init() {
 	RootCmd.AddCommand(s3Cmd)
 	s3Cmd.Flags().StringVar(&s3Format, "format", "", "Output format: json (for list/search/info)")
+	s3Cmd.Flags().BoolVar(&s3JSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	s3LsCmd.Flags().StringVar(&s3LsFormat, "format", "", "Output format: json (for ls)")
+	s3LsCmd.Flags().BoolVar(&s3LsJSON, "json", false, "Output in JSON format (shorthand for --format json)")
+	registerJSONFormatCompletion(s3Cmd)
+	registerJSONFormatCompletion(s3LsCmd)
 	s3RmCmd.Flags().BoolVarP(&s3RmRecursive, "recursive", "r", false, "Delete prefix recursively")
 
 	s3Cmd.AddCommand(s3LsCmd)

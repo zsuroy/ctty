@@ -25,6 +25,7 @@ var (
 	hostFlagTags           string
 	hostFlagPassword       string
 	hostFlagFormat         string
+	hostFlagJSON           bool
 	hostFlagForce          bool
 	hostFlagNonInteractive bool
 )
@@ -63,6 +64,7 @@ func registerHostCLIFlags(cmd *cobra.Command, includeForce bool) {
 	cmd.Flags().StringVar(&hostFlagTags, "tags", "", "Comma-separated tags")
 	cmd.Flags().StringVar(&hostFlagPassword, "password", "", "Optional password stored in credential vault only (never written to SSH config, never printed)")
 	cmd.Flags().StringVar(&hostFlagFormat, "format", "", "Output format: json for agent-friendly success payload")
+	cmd.Flags().BoolVar(&hostFlagJSON, "json", false, "Output in JSON format (shorthand for --format json)")
 	cmd.Flags().BoolVar(&hostFlagNonInteractive, "non-interactive", false, "Force non-interactive mode (skip TUI form)")
 	if includeForce {
 		cmd.Flags().BoolVar(&hostFlagForce, "force", false, "Overwrite an existing host with the same name")
@@ -155,7 +157,7 @@ func writeHostCLIResult(action string, host config.SSHHost, err error) {
 	if err != nil {
 		res.Error = err.Error()
 	}
-	if hostFlagFormat == "json" {
+	if normalizeOutputFormat(hostFlagFormat, hostFlagJSON) == "json" {
 		b, mErr := json.Marshal(res)
 		if mErr != nil {
 			fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", mErr)
@@ -313,6 +315,16 @@ func editHostNonInteractive(cmd *cobra.Command, targetName string) {
 	if err := config.UpdateSSHHostInFile(targetName, host, sourceFile); err != nil {
 		writeHostCLIResult("updated", host, err)
 		return
+	}
+
+	// The TUI edit form migrates saved credentials when an alias changes.
+	// Keep the non-interactive path in sync: without this, a renamed host
+	// loses its password and a stale entry is left under the old alias.
+	if host.Name != targetName {
+		if err := credential.RenameHost(targetName, host.Name); err != nil {
+			writeHostCLIResult("updated", host, fmt.Errorf("host renamed but failed to migrate saved credential: %w", err))
+			return
+		}
 	}
 
 	if cmd.Flags().Changed("password") {

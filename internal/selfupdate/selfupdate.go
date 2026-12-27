@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -33,23 +34,57 @@ const (
 
 // goreleaserArch maps runtime GOARCH to the naming used in release archive
 // names: amd64 becomes x86_64 and 386 becomes i386, everything else passes
-// through.
-func goreleaserArch(goarch string) string {
+// through. 32-bit ARM is special: goreleaser builds separate v6/v7 archives
+// (see .goreleaser.yaml goarm + name_template), so the GOARM variant must be
+// appended or the download URL 404s. armVersion is the running binary's GOARM
+// value ("" when unknown, e.g. in tests), which defaults to v7 — the variant
+// published for Android and the common one for Linux.
+func goreleaserArch(goarch, armVersion string) string {
 	switch goarch {
 	case "amd64":
 		return "x86_64"
 	case "386":
 		return "i386"
+	case "arm":
+		v := strings.TrimPrefix(armVersion, "v")
+		if v == "" {
+			v = "7"
+		}
+		return "armv" + v
 	}
 	return goarch
+}
+
+// buildARMVersion returns the GOARM value recorded by the Go linker in the
+// running binary's build info (e.g. "6" or "7"), or "" when unavailable.
+// Without it a 32-bit ARM binary cannot tell which goreleaser archive is its
+// own, so self-update would request a non-existent "arm" asset.
+func buildARMVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "GOARM" {
+			return strings.TrimPrefix(s.Value, "v")
+		}
+	}
+	return ""
 }
 
 // archiveAssetName returns the goreleaser archive asset for a platform,
 // e.g. ctty_Darwin_arm64.tar.gz or ctty_Windows_x86_64.zip — exactly the
 // assets published since v0.5.0, so no releaser changes are required.
 func archiveAssetName(goos, goarch string) string {
+	return archiveAssetNameFor(goos, goarch, buildARMVersion())
+}
+
+// archiveAssetNameFor is archiveAssetName with an explicit GOARM value, so the
+// naming can be tested for every published ARM variant regardless of the
+// architecture the tests happen to run on.
+func archiveAssetNameFor(goos, goarch, armVersion string) string {
 	osName := strings.ToUpper(goos[:1]) + goos[1:] // darwin -> Darwin
-	base := fmt.Sprintf("%s_%s_%s", binaryName, osName, goreleaserArch(goarch))
+	base := fmt.Sprintf("%s_%s_%s", binaryName, osName, goreleaserArch(goarch, armVersion))
 	if goos == "windows" {
 		return base + ".zip"
 	}
@@ -128,16 +163,38 @@ type writerFunc func([]byte)
 
 func (f writerFunc) Write(p []byte) (int, error) { f(p); return len(p), nil }
 
+// validSHA256Hex reports whether s is a 64-character sha256 hex digest.
+func validSHA256Hex(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // expectedChecksum parses a goreleaser checksums.txt and returns the lowercase
 // sha256 hex digest for the given asset name. Lines look like:
 //
 //	<64-hex>  <asset-name>
+//
+// A malformed digest for the requested asset is rejected rather than returned
+// as a bogus "expected" value: it can only ever produce a misleading checksum
+// mismatch error (or, worse, mask a damaged checksums.txt).
 func expectedChecksum(checksums []byte, asset string) (string, error) {
 	for _, line := range strings.Split(string(checksums), "\n") {
 		line = strings.TrimSpace(line)
 		parts := strings.Fields(line)
 		if len(parts) == 2 && parts[1] == asset {
-			return strings.ToLower(parts[0]), nil
+			digest := strings.ToLower(parts[0])
+			if !validSHA256Hex(digest) {
+				return "", fmt.Errorf("invalid sha256 checksum for %s in checksums.txt: %q", asset, parts[0])
+			}
+			return digest, nil
 		}
 	}
 	return "", fmt.Errorf("checksum for %s not found in checksums.txt", asset)
@@ -154,14 +211,26 @@ func extractBinary(goos string, archive []byte) ([]byte, error) {
 			return nil, fmt.Errorf("open zip: %w", err)
 		}
 		for _, f := range zr.File {
-			if filepath.Base(f.Name) == entry {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, fmt.Errorf("open %s: %w", f.Name, err)
-				}
-				defer rc.Close()
-				return io.ReadAll(rc)
+			// Directory entries such as "ctty/" have the same filepath.Base
+			// as the executable; opening one yields zero bytes, which would
+			// replace the installed binary with an empty file. Only regular
+			// files are candidates (mirroring the tar branch's TypeReg guard).
+			if f.FileInfo().IsDir() || filepath.Base(f.Name) != entry {
+				continue
 			}
+			rc, err := f.Open()
+			if err != nil {
+				return nil, fmt.Errorf("open %s: %w", f.Name, err)
+			}
+			bin, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", f.Name, err)
+			}
+			if len(bin) == 0 {
+				return nil, fmt.Errorf("%s in archive is empty", entry)
+			}
+			return bin, nil
 		}
 		return nil, fmt.Errorf("%s not found in archive", entry)
 	}
@@ -181,7 +250,14 @@ func extractBinary(goos string, archive []byte) ([]byte, error) {
 			return nil, fmt.Errorf("read tar: %w", err)
 		}
 		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == entry {
-			return io.ReadAll(tr)
+			bin, err := io.ReadAll(tr)
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", hdr.Name, err)
+			}
+			if len(bin) == 0 {
+				return nil, fmt.Errorf("%s in archive is empty", entry)
+			}
+			return bin, nil
 		}
 	}
 	return nil, fmt.Errorf("%s not found in archive", entry)
@@ -216,13 +292,52 @@ func currentExecutablePath() (string, error) {
 	return "", fmt.Errorf("cannot locate running binary (os.Executable failed)")
 }
 
+// replaceExecutable swaps the running binary with the verified payload. It is
+// a variable so tests can exercise the full apply pipeline without replacing
+// the test binary.
+var replaceExecutable = defaultReplaceExecutable
+
+func defaultReplaceExecutable(bin []byte) error {
+	target, err := currentExecutablePath()
+	if err != nil {
+		return fmt.Errorf("apply update: %s", err)
+	}
+	if err := selfupdate.Apply(bytes.NewReader(bin), selfupdate.Options{TargetPath: target}); err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "permission denied") || strings.Contains(msg, "access is denied") {
+			msg += " (hint: insufficient permissions to replace the binary)"
+		}
+		return fmt.Errorf("apply update: %s", msg)
+	}
+	return nil
+}
+
 // Apply downloads the latest release archive, verifies its sha256 against the
 // published checksums.txt, extracts the binary, and atomically replaces the
 // running executable. The process must be restarted afterwards to run the new
 // version.
 func Apply(ctx context.Context, cb Progress) error {
+	return applyFrom(ctx, cb, AssetURL(), ChecksumsURL())
+}
+
+// applyFrom is Apply with injectable source URLs, so the download order can be
+// tested without network access. checksums.txt is fetched and validated FIRST:
+// when the manifest is missing, unreachable, or lacks a valid digest for this
+// platform's asset, the update fails immediately instead of wasting bandwidth
+// downloading a multi-megabyte archive that can never be verified.
+func applyFrom(ctx context.Context, cb Progress, assetURL, checksumsURL string) error {
 	if cb == nil {
 		cb = func(string, string) {}
+	}
+
+	cb("verifying", "Fetching release checksums ...")
+	checksums, err := fetch(ctx, checksumsURL)
+	if err != nil {
+		return fmt.Errorf("fetch checksums: %w", err)
+	}
+	wantHex, err := expectedChecksum(checksums, assetName())
+	if err != nil {
+		return err
 	}
 
 	cb("downloading", fmt.Sprintf("Downloading %s ...", assetName()))
@@ -232,7 +347,7 @@ func Apply(ctx context.Context, cb Progress) error {
 		lastReport time.Time
 		lastBytes  int64
 	)
-	archive, err := fetchProgress(ctx, AssetURL(), func(received, total int64) {
+	archive, err := fetchProgress(ctx, assetURL, func(received, total int64) {
 		now := time.Now()
 		if received-lastBytes < 256*1024 && now.Sub(lastReport) < 400*time.Millisecond {
 			return
@@ -249,15 +364,6 @@ func Apply(ctx context.Context, cb Progress) error {
 		return err
 	}
 
-	cb("verifying", "Verifying checksum ...")
-	checksums, err := fetch(ctx, ChecksumsURL())
-	if err != nil {
-		return fmt.Errorf("fetch checksums: %w", err)
-	}
-	wantHex, err := expectedChecksum(checksums, assetName())
-	if err != nil {
-		return err
-	}
 	got := sha256.Sum256(archive)
 	if gotHex := hex.EncodeToString(got[:]); gotHex != wantHex {
 		return fmt.Errorf("checksum mismatch: got %s want %s", gotHex, wantHex)
@@ -269,18 +375,13 @@ func Apply(ctx context.Context, cb Progress) error {
 	if err != nil {
 		return err
 	}
+	if len(bin) == 0 {
+		return fmt.Errorf("extracted binary is empty; refusing to replace the running executable")
+	}
 
 	cb("applying", "Replacing binary ...")
-	target, err := currentExecutablePath()
-	if err != nil {
-		return fmt.Errorf("apply update: %s", err)
-	}
-	if err := selfupdate.Apply(bytes.NewReader(bin), selfupdate.Options{TargetPath: target}); err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "permission denied") || strings.Contains(msg, "access is denied") {
-			msg += " (hint: insufficient permissions to replace the binary)"
-		}
-		return fmt.Errorf("apply update: %s", msg)
+	if err := replaceExecutable(bin); err != nil {
+		return err
 	}
 
 	cb("success", "Update applied — restart ctty to use the new version.")
