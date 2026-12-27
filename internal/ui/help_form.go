@@ -15,6 +15,7 @@ type helpModel struct {
 	width        int
 	height       int
 	scrollOffset int
+	pageSize     int // set from the real viewport height on every render
 	version      string
 }
 
@@ -33,6 +34,15 @@ func NewHelpForm(styles Styles, width, height int, ver string) *helpModel {
 
 func (m *helpModel) Init() tea.Cmd {
 	return nil
+}
+
+// helpPageSize keeps PgUp/PgDn in step with the terminal: a hard-coded five
+// lines made the 60+ line help page take a dozen keypresses to traverse.
+func (m *helpModel) helpPageSize() int {
+	if m.pageSize > 0 {
+		return m.pageSize
+	}
+	return 5
 }
 
 func (m *helpModel) Update(msg tea.Msg) (*helpModel, tea.Cmd) {
@@ -55,13 +65,20 @@ func (m *helpModel) Update(msg tea.Msg) (*helpModel, tea.Cmd) {
 			m.scrollOffset++
 			return m, nil
 		case "pgup":
-			m.scrollOffset -= 5
+			m.scrollOffset -= m.helpPageSize()
 			if m.scrollOffset < 0 {
 				m.scrollOffset = 0
 			}
 			return m, nil
 		case "pgdown":
-			m.scrollOffset += 5
+			m.scrollOffset += m.helpPageSize()
+			return m, nil
+		case "home", "g":
+			m.scrollOffset = 0
+			return m, nil
+		case "end", "G":
+			// View clamps the offset to the real end of the content.
+			m.scrollOffset = 1 << 30
 			return m, nil
 		}
 	}
@@ -304,7 +321,9 @@ func (m *helpModel) View() string {
 
 		promptText := i18n.T("help.close_prompt")
 		if len(contentLines) > viewportHeight {
-			promptText = "↑/↓/PgUp/PgDn: scroll • " + promptText
+			// Show where we are in a 60+ line help page; the hint also
+			// advertises the new g/G jumps instead of hiding them.
+			promptText = i18n.T("help.scroll_hint", m.scrollOffset+1, len(contentLines)) + promptText
 		}
 		promptText = legacyGlyphFallback(promptText)
 		promptTrunc := centerRow(ansi.Truncate(m.styles.HelpText.Render(promptText), contentMaxW, ""))
@@ -338,6 +357,11 @@ func (m *helpModel) View() string {
 			break
 		}
 		viewportHeight--
+	}
+
+	m.pageSize = viewportHeight - 1
+	if m.pageSize < 1 {
+		m.pageSize = 1
 	}
 
 	vAlign := lipgloss.Center

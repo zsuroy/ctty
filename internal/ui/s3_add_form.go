@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/viewport"
@@ -321,28 +322,55 @@ func (m *s3AddFormModel) submit() {
 		Tags:        tags,
 	}
 
+	// Snapshot the site list before writing s3.json. If the vault write below
+	// fails, restore it so a retry follows the original path (Add on a clean
+	// list / Update with the original name) instead of being rejected as a
+	// duplicate name after a failed rename.
+	previous, previousErr := s3config.Load()
+
 	var err error
+	oldName := ""
 	if m.editing == nil {
 		err = s3config.Add(site)
 	} else {
-		oldName := m.editing.Name
+		oldName = m.editing.Name
 		err = s3config.Update(oldName, site)
-		if err == nil && oldName != name {
-			_ = s3cred.DeleteSecretKey(oldName)
-		}
 	}
 	if err != nil {
 		m.err = err.Error()
 		return
 	}
 
+	// The secret field is prefilled from the vault when editing, so the value
+	// the user sees is authoritative: editing it rotates the secret, clearing
+	// it removes the stored secret. A brand-new site with no secret never
+	// touches the vault, as before.
+	var vaultErr error
 	if m.secretKeyVal != "" {
-		if err := s3cred.SetSecretKey(site.Name, m.secretKeyVal); err != nil {
-			m.err = err.Error()
+		vaultErr = s3cred.SetSecretKey(site.Name, m.secretKeyVal)
+	} else if m.editing != nil {
+		vaultErr = s3cred.DeleteSecretKey(site.Name)
+	}
+	// A failed vault write must never be reported as success. Restore s3.json
+	// so a retry follows the original path instead of hitting a duplicate-name
+	// error after a failed rename.
+	if vaultErr != nil {
+		if previousErr != nil {
+			m.err = fmt.Sprintf("secret vault: %v (s3.json could not be read: %v)", vaultErr, previousErr)
 			return
 		}
-	} else if m.editing != nil {
-		_ = s3cred.DeleteSecretKey(site.Name)
+		if rbErr := s3config.Save(previous); rbErr != nil {
+			m.err = fmt.Sprintf("secret vault: %v (restoring s3.json failed: %v)", vaultErr, rbErr)
+			return
+		}
+		m.err = "secret vault: " + vaultErr.Error()
+		return
+	}
+
+	// On rename, drop the old key only after the new value is safely stored,
+	// so a failed vault write can never leave the site without a secret.
+	if oldName != "" && oldName != name {
+		_ = s3cred.DeleteSecretKey(oldName)
 	}
 
 	m.done = true

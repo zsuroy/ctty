@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -451,17 +452,30 @@ func (m *editFormModel) submitEditForm() tea.Cmd {
 			// passwords follow the host and no stale entry lingers under
 			// the old name. RenameHost no-ops for unchanged names and
 			// missing entries; a re-entered password below then wins.
+			// The SSH config has already been written at this point, so
+			// vault failures must be surfaced instead of silently leaving
+			// the edited host passwordless (the CLI does the same).
+			var vaultErrs []error
 			if len(hostNames) == len(m.originalHosts) {
 				for i := range hostNames {
-					_ = credential.RenameHost(m.originalHosts[i], hostNames[i])
+					if renameErr := credential.RenameHost(m.originalHosts[i], hostNames[i]); renameErr != nil {
+						vaultErrs = append(vaultErrs, renameErr)
+					}
 				}
 			} else if len(hostNames) > 0 {
-				_ = credential.RenameHost(m.originalName, hostNames[0])
+				if renameErr := credential.RenameHost(m.originalName, hostNames[0]); renameErr != nil {
+					vaultErrs = append(vaultErrs, renameErr)
+				}
 			}
 			if password != "" {
 				for _, name := range hostNames {
-					_ = credential.SetPassword(name, password)
+					if setErr := credential.SetPassword(name, password); setErr != nil {
+						vaultErrs = append(vaultErrs, fmt.Errorf("store password for %q: %w", name, setErr))
+					}
 				}
+			}
+			if len(vaultErrs) > 0 {
+				err = fmt.Errorf("host saved but failed to update stored passwords: %w", errors.Join(vaultErrs...))
 			}
 		}
 

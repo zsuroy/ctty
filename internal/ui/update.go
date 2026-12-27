@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -494,9 +493,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Success: execute SSH command with port forwarding
 			if len(msg.sshArgs) > 0 {
 				// Insert StrictHostKeyChecking at the beginning of sshArgs
-				sshArgs := make([]string, 0, len(msg.sshArgs)+2)
+				sshArgs := make([]string, 0, len(msg.sshArgs)+3)
 				sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
-				sshArgs = append(sshArgs, msg.sshArgs...)
+				// msg.sshArgs ends with the destination host; '--' keeps a
+				// legacy/imported leading-dash alias from being parsed as an
+				// ssh option.
+				sshArgs = append(sshArgs, msg.sshArgs[:len(msg.sshArgs)-1]...)
+				sshArgs = append(sshArgs, "--", msg.sshArgs[len(msg.sshArgs)-1])
 				sshCmd := exec.Command("ssh", sshArgs...)
 
 				// Inject SSH_ASKPASS env so saved passwords work like direct connect.
@@ -508,7 +511,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					hostName = msg.sshArgs[len(msg.sshArgs)-1]
 				}
 				if hostName != "" {
-					sshCmd.Env = buildSSHEnv(hostName)
+					configureSSHAskpass(sshCmd, hostName)
 				}
 
 				// Record the connection in history
@@ -1003,11 +1006,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Execute the command via ssh and suspend TUI
 		var sshCmd *exec.Cmd
 		if m.configFile != "" {
-			sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", msg.hostName, msg.command)
+			sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", "--", msg.hostName, msg.command)
 		} else {
-			sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", msg.hostName, msg.command)
+			sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", "--", msg.hostName, msg.command)
 		}
-		sshCmd.Env = buildSSHEnv(msg.hostName)
+		configureSSHAskpass(sshCmd, msg.hostName)
 		return m, execProcess(sshCmd, func(err error) tea.Msg {
 			return tea.Quit()
 		})
@@ -1378,11 +1381,11 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.peekHost = nil
 				var sshCmd *exec.Cmd
 				if m.configFile != "" {
-					sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", targetHost.Name)
+					sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", "--", targetHost.Name)
 				} else {
-					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", targetHost.Name)
+					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", "--", targetHost.Name)
 				}
-				sshCmd.Env = buildSSHEnv(targetHost.Name)
+				configureSSHAskpass(sshCmd, targetHost.Name)
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
 				})
@@ -1552,13 +1555,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// Build the SSH command with the appropriate config file
 				var sshCmd *exec.Cmd
 				if m.configFile != "" {
-					sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", hostName)
+					sshCmd = exec.Command("ssh", "-F", m.configFile, "-o", "StrictHostKeyChecking=accept-new", "--", hostName)
 				} else {
-					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", hostName)
+					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", "--", hostName)
 				}
 
-				// Set up SSH_ASKPASS for zero-touch auto-login with saved passwords
-				sshCmd.Env = buildSSHEnv(hostName)
+				// Set up SSH_ASKPASS (and BatchMode relaxation) for zero-touch auto-login with saved passwords
+				configureSSHAskpass(sshCmd, hostName)
 
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
@@ -1903,7 +1906,9 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode && !m.deleteMode {
 			// Cycle through all sort modes (Name -> Hostname -> Tags -> Last Login)
 			m.sortMode = (m.sortMode + 1) % NumSortModes
-			m.persistSortMode()
+			if err := m.persistSortMode(); err != nil {
+				m.setStatus(fmt.Sprintf("failed to save sort preference: %v", err))
+			}
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -1913,7 +1918,9 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode && !m.deleteMode {
 			// Switch to sort by recent (last used)
 			m.sortMode = SortByLastUsed
-			m.persistSortMode()
+			if err := m.persistSortMode(); err != nil {
+				m.setStatus(fmt.Sprintf("failed to save sort preference: %v", err))
+			}
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -1929,7 +1936,9 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode {
 			// Switch to sort by name
 			m.sortMode = SortByName
-			m.persistSortMode()
+			if err := m.persistSortMode(); err != nil {
+				m.setStatus(fmt.Sprintf("failed to save sort preference: %v", err))
+			}
 			// Re-apply the current filter with the new sort mode
 			m.filteredHosts = m.filterHosts(m.searchInput.Value())
 			m.updateTableRows()
@@ -2011,8 +2020,12 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) confirmDeleteHost() (tea.Model, tea.Cmd) {
 	var err error
 	if m.deleteHost != nil {
-		_ = credential.DeletePassword(m.deleteHost.Name)
-		err = config.DeleteSSHHostWithLine(*m.deleteHost)
+		// Only clear the saved password once the host record is really gone:
+		// a failed config write must not leave a saved host passwordless.
+		// The FTP/WebDAV/Telnet site managers already guard this; SSH did not.
+		if err = config.DeleteSSHHostWithLine(*m.deleteHost); err == nil {
+			_ = credential.DeletePassword(m.deleteHost.Name)
+		}
 	}
 	if err != nil {
 		m.deleteMode = false
@@ -2057,19 +2070,35 @@ func (m *Model) reloadHosts() error {
 
 // buildSSHEnv constructs the environment for the SSH command, injecting
 // SSH_ASKPASS variables when a saved password exists for the host.
-// This mirrors the CLI logic in cmd/root.go connectToHost.
+// It shares the CLI's credential.AskpassEnv helper so stale askpass values
+// inherited from the shell can never shadow ctty's own.
 func buildSSHEnv(hostName string) []string {
-	env := os.Environ()
-	if pass, ok := credential.GetPassword(hostName); ok && pass != "" {
-		selfPath, err := os.Executable()
-		if err == nil {
-			env = append(env,
-				"SSH_ASKPASS="+selfPath,
-				"SSH_ASKPASS_REQUIRE=force",
-				"CTTY_ASKPASS_TOKEN="+base64.StdEncoding.EncodeToString([]byte(pass)),
-				"DISPLAY=ctty:0",
-			)
+	return credential.AskpassEnv(os.Environ(), hostName)
+}
+
+// configureSSHAskpass installs ctty's askpass environment on an ssh command
+// and relaxes BatchMode only when a saved password is available. OpenSSH's
+// BatchMode=yes disables password and keyboard-interactive authentication
+// outright, so injecting SSH_ASKPASS_REQUIRE=force without -o BatchMode=no
+// makes saved passwords fail whenever ~/.ssh/config sets BatchMode yes. The
+// options are inserted before the "--" delimiter so they apply to the ssh
+// client rather than the destination or remote command.
+func configureSSHAskpass(cmd *exec.Cmd, hostName string) {
+	env := buildSSHEnv(hostName)
+	opts := credential.AskpassAuthOptions(env)
+	if len(opts) > 0 {
+		idx := len(cmd.Args)
+		for i, arg := range cmd.Args {
+			if arg == "--" {
+				idx = i
+				break
+			}
 		}
+		args := make([]string, 0, len(cmd.Args)+len(opts))
+		args = append(args, cmd.Args[:idx]...)
+		args = append(args, opts...)
+		args = append(args, cmd.Args[idx:]...)
+		cmd.Args = args
 	}
-	return env
+	cmd.Env = env
 }

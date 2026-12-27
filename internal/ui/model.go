@@ -337,13 +337,18 @@ func (m *Model) flashError(err error) tea.Cmd {
 	}
 }
 
-// persistSortMode saves the current host-list ordering as a preference.
-func (m *Model) persistSortMode() {
+// persistSortMode saves the current host-list ordering as a preference. It
+// reloads config.json through persistLayoutPreference instead of writing the
+// startup copy of m.appConfig, so a failed load never overwrites preferences
+// changed since startup (or defaults used after a failed startup load).
+func (m *Model) persistSortMode() error {
 	if m.appConfig == nil {
-		return
+		return nil
 	}
-	m.appConfig.SortMode = m.sortMode.Key()
-	_ = config.SaveAppConfig(m.appConfig)
+	key := m.sortMode.Key()
+	return persistLayoutPreference(func(cfg *config.AppConfig) {
+		cfg.SortMode = key
+	})
 }
 
 // statusActive returns true if the status notification is currently active.

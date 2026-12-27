@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -296,14 +297,17 @@ func (m *ftpAddFormModel) submit() {
 
 	site := ftpconfig.FTPSite{Name: name, Host: host, Port: port, User: user, Tags: tags}
 
+	// Snapshot the site list before writing ftp.json. If the vault write
+	// below fails, restore it so a retry follows the original path (Add on a
+	// clean list / Update with the original oldName) instead of being
+	// rejected as a duplicate name.
+	previous, previousErr := ftpconfig.Load()
+
 	var err error
 	oldName := ""
 	if m.editing != nil {
 		oldName = m.editing.Name
 		err = ftpconfig.Update(oldName, site)
-		if err == nil && oldName != name {
-			_ = ftpcred.DeletePassword(oldName)
-		}
 	} else {
 		err = ftpconfig.Add(site)
 	}
@@ -311,11 +315,38 @@ func (m *ftpAddFormModel) submit() {
 		m.err = err.Error()
 		return
 	}
+
+	// The password field is prefilled from the vault when editing, so the
+	// value the user sees is authoritative: editing it rotates the password,
+	// clearing it removes auto-login. A brand-new site with no password never
+	// touches the vault, as before.
 	pass := m.passwordVal
+	var vaultErr error
 	if pass != "" {
-		_ = ftpcred.SetPassword(name, pass)
+		vaultErr = ftpcred.SetPassword(name, pass)
 	} else if m.editing != nil {
-		_ = ftpcred.DeletePassword(name)
+		vaultErr = ftpcred.DeletePassword(name)
+	}
+	// A failed vault write must never be reported as success. Restore ftp.json
+	// so a retry follows the original path (Add on a clean list / Update with
+	// the original oldName) instead of hitting a duplicate-name error.
+	if vaultErr != nil {
+		if previousErr != nil {
+			m.err = fmt.Sprintf("password vault: %v (ftp.json could not be read: %v)", vaultErr, previousErr)
+			return
+		}
+		if rbErr := ftpconfig.Save(previous); rbErr != nil {
+			m.err = fmt.Sprintf("password vault: %v (restoring ftp.json failed: %v)", vaultErr, rbErr)
+			return
+		}
+		m.err = "password vault: " + vaultErr.Error()
+		return
+	}
+
+	// On rename, drop the old key only after the new value is safely stored,
+	// so a failed vault write can never leave the site without a password.
+	if oldName != "" && oldName != name {
+		_ = ftpcred.DeletePassword(oldName)
 	}
 	m.done = true
 }

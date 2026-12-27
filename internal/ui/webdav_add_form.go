@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -286,14 +287,17 @@ func (m *webdavAddFormModel) submit() {
 		Tags:        tags,
 	}
 
+	// Snapshot the site list before writing webdav.json. If the vault write
+	// below fails, restore it so a retry follows the original path (Add on a
+	// clean list / Update with the original oldName) instead of being
+	// rejected as a duplicate name.
+	previous, previousErr := webdavconfig.Load()
+
 	var err error
 	oldName := ""
 	if m.editing != nil {
 		oldName = m.editing.Name
 		err = webdavconfig.Update(oldName, site)
-		if err == nil && oldName != name {
-			_ = webdavcred.DeletePassword(oldName)
-		}
 	} else {
 		err = webdavconfig.Add(site)
 	}
@@ -301,11 +305,39 @@ func (m *webdavAddFormModel) submit() {
 		m.err = err.Error()
 		return
 	}
+
+	// The password field is prefilled from the vault when editing, so the
+	// value the user sees is authoritative: editing it rotates the password,
+	// clearing it removes auto-login. A brand-new site with no password never
+	// touches the vault, as before.
 	pass := m.passwordVal
+	var vaultErr error
 	if pass != "" {
-		_ = webdavcred.SetPassword(name, pass)
+		vaultErr = webdavcred.SetPassword(name, pass)
 	} else if m.editing != nil {
-		_ = webdavcred.DeletePassword(name)
+		vaultErr = webdavcred.DeletePassword(name)
+	}
+	// A failed vault write must never be reported as success. Restore
+	// webdav.json so a retry follows the original path (Add on a clean list /
+	// Update with the original oldName) instead of hitting a duplicate-name
+	// error.
+	if vaultErr != nil {
+		if previousErr != nil {
+			m.err = fmt.Sprintf("password vault: %v (webdav.json could not be read: %v)", vaultErr, previousErr)
+			return
+		}
+		if rbErr := webdavconfig.Save(previous); rbErr != nil {
+			m.err = fmt.Sprintf("password vault: %v (restoring webdav.json failed: %v)", vaultErr, rbErr)
+			return
+		}
+		m.err = "password vault: " + vaultErr.Error()
+		return
+	}
+
+	// On rename, drop the old key only after the new value is safely stored,
+	// so a failed vault write can never leave the site without a password.
+	if oldName != "" && oldName != name {
+		_ = webdavcred.DeletePassword(oldName)
 	}
 	m.done = true
 }

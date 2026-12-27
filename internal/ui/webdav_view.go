@@ -50,6 +50,7 @@ type webdavFormModel struct {
 	remoteTbl  table.Model
 	localTbl   table.Model
 	entries    []webdavclient.RemoteEntry
+	sortMode   remoteSortMode
 	cwd        string
 	localCwd   string
 	selection  fileSelection
@@ -232,10 +233,14 @@ func (m *webdavFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.client = msg.client
 		m.cwd = msg.cwd
 		m.loading = false
-		if m.password != "" {
-			_ = webdavcred.SetPassword(m.siteName, m.password)
-		}
 		m.setStatus(fmt.Sprintf(i18n.T("webdav.connected"), m.siteName))
+		if m.password != "" {
+			// A failed vault write must be visible: otherwise the site
+			// looks connected but the accepted password is lost on exit.
+			if err := webdavcred.SetPassword(m.siteName, m.password); err != nil {
+				m.setStatus(fmt.Sprintf("connected but failed to save password: %v", err))
+			}
+		}
 		m.refreshLocal()
 		return m, m.loadDirCmd(m.cwd)
 
@@ -498,6 +503,12 @@ func (m *webdavFormModel) handleBrowseKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		m.localTbl.Blur()
 		return m, textinput.Blink
 
+	case "s":
+		m.sortMode = (m.sortMode + 1) % 3
+		m.sortEntries()
+		m.updateRemoteRows()
+		resetTableCursor(&m.remoteTbl)
+		return m, m.setStatus(i18n.T("remote.sort_toast", m.sortMode.label()))
 	case "r":
 		if m.focusLocal {
 			m.refreshLocal()
@@ -662,24 +673,23 @@ func (m *webdavFormModel) toggleLayout() (tea.Model, tea.Cmd) {
 	m.updateRemoteRows()
 	m.updateLocalRows()
 	m.clampActiveCursor()
-	persistWebDAVLayout(m.layout)
 	name := i18n.T("webdav.layout_dual")
 	if m.layout == config.WebDAVLayoutSingle {
 		name = i18n.T("webdav.layout_single")
 	}
-	return m, m.setStatus(fmt.Sprintf(i18n.T("webdav.layout_status"), name))
+	status := fmt.Sprintf(i18n.T("webdav.layout_status"), name)
+	if err := persistWebDAVLayout(m.layout); err != nil {
+		status = fmt.Sprintf("failed to save layout preference: %v", err)
+	}
+	return m, m.setStatus(status)
 }
 
 // persistWebDAVLayout writes the chosen layout to ~/.config/ctty/config.json.
-// Failures are silent — the in-memory layout still applies for this session.
-func persistWebDAVLayout(layout config.WebDAVLayout) {
-	cfg, err := config.LoadAppConfig()
-	if err != nil || cfg == nil {
-		fallback := config.GetDefaultAppConfig()
-		cfg = &fallback
-	}
-	cfg.WebDAVLayout = config.NormalizeWebDAVLayout(layout)
-	_ = config.SaveAppConfig(cfg)
+// On a load or save error it leaves the file untouched and returns the error.
+func persistWebDAVLayout(layout config.WebDAVLayout) error {
+	return persistLayoutPreference(func(cfg *config.AppConfig) {
+		cfg.WebDAVLayout = config.NormalizeWebDAVLayout(layout)
+	})
 }
 
 func (m *webdavFormModel) localUp() tea.Cmd {
@@ -1146,12 +1156,11 @@ func (m *webdavFormModel) statusActive() bool {
 }
 
 func (m *webdavFormModel) sortEntries() {
-	sort.Slice(m.entries, func(i, j int) bool {
-		if m.entries[i].IsDir != m.entries[j].IsDir {
-			return m.entries[i].IsDir
-		}
-		return strings.ToLower(m.entries[i].Name) < strings.ToLower(m.entries[j].Name)
-	})
+	sortRemoteEntries(m.entries, m.sortMode,
+		func(e webdavclient.RemoteEntry) bool { return e.IsDir },
+		func(e webdavclient.RemoteEntry) string { return e.Name },
+		func(e webdavclient.RemoteEntry) int64 { return e.Size },
+		func(e webdavclient.RemoteEntry) time.Time { return e.ModTime })
 }
 
 func (m *webdavFormModel) refreshLocal() {

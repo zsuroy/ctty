@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,6 +12,52 @@ import (
 	"github.com/zsuroy/ctty/internal/connectivity"
 	"github.com/zsuroy/ctty/internal/i18n"
 )
+
+// remoteSortMode selects how a remote directory listing is ordered. The local
+// browser has offered this for a while; the four remote browsers were stuck
+// with name-only ordering even though every protocol entry carries size and
+// modification time.
+type remoteSortMode int
+
+const (
+	remoteSortName remoteSortMode = iota
+	remoteSortModified
+	remoteSortSize
+)
+
+func (m remoteSortMode) label() string {
+	switch m {
+	case remoteSortModified:
+		return i18n.T("sftp.col_modified")
+	case remoteSortSize:
+		return i18n.T("sftp.col_size")
+	default:
+		return i18n.T("sftp.col_name")
+	}
+}
+
+// sortRemoteEntries puts directories first, then applies the selected mode,
+// with a case-insensitive name as the final tie-breaker so the order is stable
+// when size or mtime is missing (e.g. an FTP server that reports zero).
+func sortRemoteEntries[T any](entries []T, mode remoteSortMode, isDir func(T) bool, name func(T) string, size func(T) int64, modTime func(T) time.Time) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if isDir(a) != isDir(b) {
+			return isDir(a)
+		}
+		switch mode {
+		case remoteSortModified:
+			if !modTime(a).Equal(modTime(b)) {
+				return modTime(a).After(modTime(b))
+			}
+		case remoteSortSize:
+			if size(a) != size(b) {
+				return size(a) > size(b)
+			}
+		}
+		return strings.ToLower(name(a)) < strings.ToLower(name(b))
+	})
+}
 
 // padDisplay right-pads s with spaces to the given terminal display width.
 func padDisplay(s string, width int) string {

@@ -310,12 +310,19 @@ func (m *snippetFormModel) handleDeleteConfirmKeys(msg tea.KeyMsg) (tea.Model, t
 	case "enter", "y", "Y":
 		// Delete the selected user snippet
 		idx := m.cursor - m.userIdx
-		userSnippets := m.snippets[m.userIdx:]
-		if idx >= 0 && idx < len(userSnippets) {
+		if idx >= 0 && idx < len(m.snippets)-m.userIdx {
+			// Copy first: m.snippets[m.userIdx:] aliases m.snippets' backing
+			// array, so removing in place would mutate the model even when
+			// the save fails and the snippet is still on disk.
+			userSnippets := append([]Snippet(nil), m.snippets[m.userIdx:]...)
 			userSnippets = append(userSnippets[:idx], userSnippets[idx+1:]...)
-			_ = saveSnippets(userSnippets)
+			if err := saveSnippets(userSnippets); err != nil {
+				m.err = fmt.Sprintf("failed to save snippets: %v", err)
+				m.mode = snippetBrowse
+				return m, nil
+			}
 		}
-		// Reload
+		// Reload from disk after a successful save
 		m.snippets = append([]Snippet{}, builtinSnippets...)
 		m.snippets = append(m.snippets, loadSnippets()...)
 		if m.cursor >= len(m.snippets) {
@@ -325,6 +332,7 @@ func (m *snippetFormModel) handleDeleteConfirmKeys(msg tea.KeyMsg) (tea.Model, t
 			m.cursor = 0
 		}
 		m.mode = snippetBrowse
+		m.err = ""
 		return m, nil
 
 	case "esc", "n", "N":
