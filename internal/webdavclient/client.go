@@ -252,14 +252,30 @@ func (c *Client) UploadWithProgressCtx(ctx context.Context, localPath, remotePat
 	defer c.mu.Unlock()
 
 	if err := c.c.WriteStreamWithLength(tmpPath, pr, total, 0644); err != nil {
-		_ = c.c.Remove(tmpPath)
+		c.removeStagedUpload(tmpPath)
 		return fmt.Errorf("webdav upload %s: %w", remotePath, err)
 	}
 	if err := c.c.Rename(tmpPath, remotePath, true); err != nil {
-		_ = c.c.Remove(tmpPath)
+		c.removeStagedUpload(tmpPath)
 		return fmt.Errorf("webdav replace %s: %w", remotePath, err)
 	}
 	return nil
+}
+
+// removeStagedUpload deletes the staging file, retrying briefly. When a PUT
+// is aborted mid-body, the server may still commit the partial staged file
+// after our first DELETE has already been processed: the DELETE runs on a
+// fresh connection and can overtake the aborted PUT handler, which stores
+// whatever arrived once it notices the connection is gone. A single DELETE
+// therefore races the commit and can leave the staging file behind, so
+// repeat it over a short window. DELETE of a missing file is harmless.
+func (c *Client) removeStagedUpload(tmpPath string) {
+	for _, delay := range []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond, 350 * time.Millisecond} {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		_ = c.c.Remove(tmpPath)
+	}
 }
 
 // Mkdir creates a directory at remotePath.
