@@ -62,29 +62,34 @@ type finalShellRawHost struct {
 func (FinalShell) Parse(jsonBytes []byte) ([]config.SSHHost, error) {
 	var rawList []finalShellRawHost
 
-	// Try array first
-	if err := json.Unmarshal(jsonBytes, &rawList); err != nil {
-		// Try single object
-		var single finalShellRawHost
-		if err2 := json.Unmarshal(jsonBytes, &single); err2 != nil {
-			// Try wrapped object {"connections": [...]}
-			var wrapped struct {
-				Connections []finalShellRawHost `json:"connections"`
-				Conn        []finalShellRawHost `json:"conn"`
-			}
-			if err3 := json.Unmarshal(jsonBytes, &wrapped); err3 != nil {
-				return nil, fmt.Errorf("parse finalshell config: %w", err)
-			}
-			if len(wrapped.Connections) > 0 {
-				rawList = wrapped.Connections
-			} else {
-				rawList = wrapped.Conn
-			}
+	// Inspect the wrapper keys before deciding the top-level shape.
+	// encoding/json silently ignores unknown fields, so unmarshalling a
+	// wrapped object ({"connections": [...]}) into finalShellRawHost would
+	// "succeed" as an empty host and hide every connection inside it. That
+	// made the wrapped-object fallback below unreachable and silently
+	// imported zero hosts. Check the wrapper keys by length instead, like
+	// the generic JSON importer does.
+	var wrapped struct {
+		Connections []finalShellRawHost `json:"connections"`
+		Conn        []finalShellRawHost `json:"conn"`
+	}
+	if err := json.Unmarshal(jsonBytes, &wrapped); err == nil {
+		if len(wrapped.Connections) > 0 {
+			rawList = wrapped.Connections
+		} else if len(wrapped.Conn) > 0 {
+			rawList = wrapped.Conn
 		} else {
-			if single.Host != "" || single.IP != "" || single.Hostname != "" {
+			// Not a wrapped list: it may be a single host object.
+			var single finalShellRawHost
+			if err2 := json.Unmarshal(jsonBytes, &single); err2 == nil &&
+				(single.Host != "" || single.IP != "" || single.Hostname != "") {
 				rawList = []finalShellRawHost{single}
 			}
 		}
+	} else if err := json.Unmarshal(jsonBytes, &rawList); err != nil {
+		// A top-level array: the struct decode above fails on an array, so
+		// fall back to decoding the whole document as the list.
+		return nil, fmt.Errorf("parse finalshell config: %w", err)
 	}
 
 	used := map[string]bool{}

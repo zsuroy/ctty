@@ -134,28 +134,31 @@ const (
 	TelnetStartRaw       = "raw"
 )
 
-// NormalizeSerialStartMode maps stored values onto a known start mode,
-// falling back to auto for empty or legacy values.
-func NormalizeSerialStartMode(mode string) string {
+// normalizeStartMode canonicalises a stored global start mode, accepting the
+// same aliases as serialconfig.NormalizeMode and telnetconfig.NormalizeMode
+// (which cannot be imported here without a package cycle). Callers such as
+// the TUI settings form rely on this to keep a hand-edited alias like
+// "terminal" or "monitor" instead of collapsing it back to "auto".
+func normalizeStartMode(mode string, auto, assistant, raw string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case SerialStartAssistant:
-		return SerialStartAssistant
-	case SerialStartRaw:
-		return SerialStartRaw
+	case assistant, "monitor", "assistant-monitor":
+		return assistant
+	case raw, "terminal", "passthrough", "direct":
+		return raw
 	}
-	return SerialStartAuto
+	return auto
+}
+
+// NormalizeSerialStartMode maps stored values onto a known start mode,
+// falling back to auto for empty or unrecognised values.
+func NormalizeSerialStartMode(mode string) string {
+	return normalizeStartMode(mode, SerialStartAuto, SerialStartAssistant, SerialStartRaw)
 }
 
 // NormalizeTelnetStartMode maps stored values onto a known start mode,
-// falling back to auto for empty or legacy values.
+// falling back to auto for empty or unrecognised values.
 func NormalizeTelnetStartMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case TelnetStartAssistant:
-		return TelnetStartAssistant
-	case TelnetStartRaw:
-		return TelnetStartRaw
-	}
-	return TelnetStartAuto
+	return normalizeStartMode(mode, TelnetStartAuto, TelnetStartAssistant, TelnetStartRaw)
 }
 
 // IsUpdateCheckEnabled returns true if the update check is enabled (default: true)
@@ -182,6 +185,7 @@ func GetDefaultAppConfig() AppConfig {
 		FTPLayout:       FTPLayoutDual,
 		SFTPLayout:      SFTPLayoutDual,
 		WebDAVLayout:    WebDAVLayoutDual,
+		S3Layout:        S3LayoutDual,
 		SerialStartMode: SerialStartAuto,
 		TelnetStartMode: TelnetStartAuto,
 	}
@@ -195,6 +199,25 @@ func GetAppConfigPath() (string, error) {
 	}
 
 	return filepath.Join(configDir, "config.json"), nil
+}
+
+// corruptBackupStamp returns the timestamp used to name a recovery copy of a
+// damaged config.json. Injectable so tests can force a deterministic collision.
+var corruptBackupStamp = func() int64 { return time.Now().UnixNano() }
+
+// nextCorruptBackupPath picks a free .corrupt-<stamp>[-<n>] path so two
+// damaged config files handled within the same time window never overwrite
+// an earlier recovery copy. If stat fails or every candidate is occupied,
+// the last candidate is still returned so AtomicWriteFile reports the error.
+func nextCorruptBackupPath(configPath string, stamp int64) string {
+	backup := fmt.Sprintf("%s.corrupt-%d", configPath, stamp)
+	for i := 1; i <= 100; i++ {
+		if _, err := os.Lstat(backup); err != nil {
+			return backup
+		}
+		backup = fmt.Sprintf("%s.corrupt-%d-%d", configPath, stamp, i)
+	}
+	return backup
 }
 
 // LoadAppConfig loads the application configuration from file
@@ -235,10 +258,22 @@ func LoadAppConfig() (*AppConfig, error) {
 	if err := json.Unmarshal(data, &config); err != nil {
 		// A torn or hand-edited config must not silently wipe the user's
 		// preferences: keep a dated copy, then start from clean defaults.
-		backup := fmt.Sprintf("%s.corrupt-%d", configPath, time.Now().Unix())
-		_ = os.WriteFile(backup, data, 0600) // Best effort only
+		//
+		// The backup is the ONLY recovery copy of the user's settings, so it
+		// must succeed before config.json is replaced. Otherwise a failing
+		// backup (read-only dir, full disk, path occupied) would destroy the
+		// original with nothing to restore from. Fail closed and leave the
+		// corrupt file untouched for manual recovery in that case.
+		backup := nextCorruptBackupPath(configPath, corruptBackupStamp())
+		if err := AtomicWriteFile(backup, data, 0600); err != nil {
+			return nil, fmt.Errorf("config file %s is corrupt and could not be backed up to %s; original left untouched: %w", configPath, backup, err)
+		}
 		clean := GetDefaultAppConfig()
-		_ = SaveAppConfig(&clean)
+		if err := SaveAppConfig(&clean); err != nil {
+			// The user's data is safe in the backup, but do not pretend the
+			// corrupt file was replaced when writing defaults failed.
+			return nil, fmt.Errorf("config file %s is corrupt; backup saved to %s but defaults could not be written: %w", configPath, backup, err)
+		}
 		clean.CorruptBackup = backup
 		return &clean, nil
 	}
@@ -254,8 +289,7 @@ func SaveAppConfig(config *AppConfig) error {
 	if config == nil {
 		return errors.New("config cannot be nil")
 	}
-	config.FTPLayout = NormalizeFTPLayout(config.FTPLayout)
-	config.SFTPLayout = NormalizeSFTPLayout(config.SFTPLayout)
+	normalizeLayouts(config)
 
 	configPath, err := GetAppConfigPath()
 	if err != nil {
@@ -270,6 +304,15 @@ func SaveAppConfig(config *AppConfig) error {
 	return AtomicWriteFile(configPath, data, 0600)
 }
 
+// normalizeLayouts keeps all four protocol layouts canonical on every write
+// and load, so an invalid or missing WebDAV/S3 layout cannot be persisted.
+func normalizeLayouts(config *AppConfig) {
+	config.FTPLayout = NormalizeFTPLayout(config.FTPLayout)
+	config.SFTPLayout = NormalizeSFTPLayout(config.SFTPLayout)
+	config.WebDAVLayout = NormalizeWebDAVLayout(config.WebDAVLayout)
+	config.S3Layout = NormalizeS3Layout(config.S3Layout)
+}
+
 // mergeWithDefaults ensures all required fields are set with defaults if missing
 func mergeWithDefaults(config AppConfig) AppConfig {
 	defaults := GetDefaultAppConfig()
@@ -281,10 +324,7 @@ func mergeWithDefaults(config AppConfig) AppConfig {
 	if config.Theme == "" {
 		config.Theme = defaults.Theme
 	}
-	config.FTPLayout = NormalizeFTPLayout(config.FTPLayout)
-	config.SFTPLayout = NormalizeSFTPLayout(config.SFTPLayout)
-	config.WebDAVLayout = NormalizeWebDAVLayout(config.WebDAVLayout)
-	config.S3Layout = NormalizeS3Layout(config.S3Layout)
+	normalizeLayouts(&config)
 
 	return config
 }

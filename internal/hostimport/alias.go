@@ -6,14 +6,42 @@ import (
 	"strings"
 )
 
-// SanitizeAlias turns a display name into an OpenSSH Host token.
+// SanitizeAlias turns a display name into a plain OpenSSH Host token.
+//
+// A Host token must survive a write/read round trip: ctty's own config parser
+// drops every alias containing '*' or '?' (it treats them as wildcard
+// patterns), strips surrounding quotes, and OpenSSH reads a leading '!' as a
+// negation. Importing a profile named e.g. "web?1" or "db*prod" used to write
+// a Host block that the very next read silently ignored, so the host vanished
+// from ctty. Replace those characters with '-' so the imported alias is
+// always a literal, parseable name. A leading '-' (or '!') is additionally
+// dangerous because ctty passes the alias to the ssh CLI, which would treat it
+// as an option; rewrite it to '_' instead.
 func SanitizeAlias(name, fallback string) string {
-	alias := strings.Join(strings.Fields(strings.TrimSpace(name)), "-")
+	alias := cleanAliasToken(name)
 	if alias == "" {
-		alias = strings.Join(strings.Fields(strings.TrimSpace(fallback)), "-")
+		alias = cleanAliasToken(fallback)
 	}
 	return alias
 }
+
+// cleanAliasToken collapses whitespace into hyphens and rewrites characters
+// that would turn the result into an OpenSSH pattern, be altered by the config
+// parser, or be parsed as an ssh option at connect time.
+func cleanAliasToken(s string) string {
+	alias := strings.Join(strings.Fields(strings.TrimSpace(s)), "-")
+	alias = aliasCleanup.Replace(alias)
+	prefix := 0
+	for prefix < len(alias) && (alias[prefix] == '!' || alias[prefix] == '-') {
+		prefix++
+	}
+	if prefix > 0 {
+		alias = strings.Repeat("_", prefix) + alias[prefix:]
+	}
+	return alias
+}
+
+var aliasCleanup = strings.NewReplacer("*", "-", "?", "-", `"`, "-")
 
 // UniqueAlias returns base, or base-2, base-3, … if already used.
 func UniqueAlias(base string, used map[string]bool) string {

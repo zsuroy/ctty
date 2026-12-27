@@ -59,6 +59,31 @@ func TestTermiusParseTopLevelArray(t *testing.T) {
 	}
 }
 
+func TestTermiusParseWrappedItems(t *testing.T) {
+	// Some Termius exports wrap the list under "items" instead of "hosts".
+	// The old code tried {"hosts": [...]} first; encoding/json ignores the
+	// unknown "items" key and "succeeds" with an empty Hosts slice, so the
+	// "items" fallback was never reached and no hosts were imported.
+	data := []byte(`{
+  "items": [
+    {"label":"Item One","address":"10.9.8.7","port":22,"username":"ops"},
+    {"label":"Item Two","host":"10.9.8.8","user":"root"}
+  ]
+}`)
+
+	src, _ := Lookup("termius")
+	hosts, err := src.Parse(data)
+	if err != nil {
+		t.Fatalf("parse termius items: %v", err)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 hosts from wrapped items, got %d (%+v)", len(hosts), hosts)
+	}
+	if hosts[0].Name != "Item-One" || hosts[0].Hostname != "10.9.8.7" || hosts[0].User != "ops" {
+		t.Errorf("unexpected host 1: %+v", hosts[0])
+	}
+}
+
 func TestTermiusParseWrappedObject(t *testing.T) {
 	data := []byte(`{
   "hosts": [

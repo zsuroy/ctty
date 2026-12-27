@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"sync"
 	"time"
 
@@ -163,12 +164,17 @@ func (s *CredentialStore) load() error {
 	return nil
 }
 
-// save writes the credentials file to disk atomically (tmp + rename in the
-// same directory) with 0600 permissions, so an interrupted process can never
-// leave a truncated vault behind.
-func (s *CredentialStore) save() error {
-	list := make([]Credential, 0, len(s.credentials))
-	for _, c := range s.credentials {
+// persist writes the given credential set to disk atomically (tmp + rename in
+// the same directory) with 0600 permissions, so an interrupted process can
+// never leave a truncated vault behind. It deliberately does NOT touch
+// s.credentials: callers stage a change in a copy, call persist, and install
+// the copy as live state only once the write has actually succeeded. That
+// keeps memory and disk in agreement — a failed write must not make a password
+// appear saved (or deleted) for the rest of the process when it was never
+// persisted.
+func (s *CredentialStore) persist(creds map[string]Credential) error {
+	list := make([]Credential, 0, len(creds))
+	for _, c := range creds {
 		list = append(list, c)
 	}
 
@@ -178,6 +184,17 @@ func (s *CredentialStore) save() error {
 	}
 
 	return config.AtomicWriteFile(s.filePath, data, 0600)
+}
+
+// cloneCredentials returns a shallow copy of the map. Credential values are
+// plain structs (strings and time.Time), so a shallow copy fully detaches the
+// staged map from the live one.
+func cloneCredentials(src map[string]Credential) map[string]Credential {
+	out := make(map[string]Credential, len(src))
+	for name, cred := range src {
+		out[name] = cred
+	}
+	return out
 }
 
 // ResetStoreForTest drops the cached singleton so tests can re-point the
@@ -224,22 +241,27 @@ func SetPassword(hostName, password string) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
+	// Stage the change in a copy and only make it live after the write
+	// succeeds, so a failed save cannot desync memory from disk.
+	next := cloneCredentials(store.credentials)
 	if password == "" {
-		delete(store.credentials, hostName)
-		return store.save()
+		delete(next, hostName)
+	} else {
+		encrypted, err := encrypt(password, store.masterKey)
+		if err != nil {
+			return err
+		}
+		next[hostName] = Credential{
+			HostName:  hostName,
+			Password:  encrypted,
+			UpdatedAt: time.Now(),
+		}
 	}
-
-	encrypted, err := encrypt(password, store.masterKey)
-	if err != nil {
+	if err := store.persist(next); err != nil {
 		return err
 	}
-
-	store.credentials[hostName] = Credential{
-		HostName:  hostName,
-		Password:  encrypted,
-		UpdatedAt: time.Now(),
-	}
-	return store.save()
+	store.credentials = next
+	return nil
 }
 
 // DeletePassword removes a stored password for a host.
@@ -252,10 +274,15 @@ func DeletePassword(hostName string) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
-	if _, exists := store.credentials[hostName]; exists {
-		delete(store.credentials, hostName)
-		return store.save()
+	if _, exists := store.credentials[hostName]; !exists {
+		return nil
 	}
+	next := cloneCredentials(store.credentials)
+	delete(next, hostName)
+	if err := store.persist(next); err != nil {
+		return err
+	}
+	store.credentials = next
 	return nil
 }
 
@@ -273,36 +300,72 @@ func RenameHost(oldName, newName string) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
-	if cred, exists := store.credentials[oldName]; exists {
-		cred.HostName = newName
-		cred.UpdatedAt = time.Now()
-		store.credentials[newName] = cred
-		delete(store.credentials, oldName)
-		return store.save()
+	cred, exists := store.credentials[oldName]
+	if !exists {
+		return nil
 	}
+
+	// Never silently destroy a credential already stored under the target
+	// name. A rename onto an occupied name is ambiguous (which password should
+	// survive?), so fail closed and leave both entries untouched rather than
+	// clobbering the target's saved password. Callers report the error; nothing
+	// on disk changes.
+	if _, occupied := store.credentials[newName]; occupied {
+		return fmt.Errorf("cannot rename credential for %q to %q: a credential for %q already exists", oldName, newName, newName)
+	}
+
+	// Stage the rename in a copy; only swap it in once it is on disk so a
+	// failed write leaves both entries exactly where they were.
+	next := cloneCredentials(store.credentials)
+	cred.HostName = newName
+	cred.UpdatedAt = time.Now()
+	next[newName] = cred
+	delete(next, oldName)
+	if err := store.persist(next); err != nil {
+		return err
+	}
+	store.credentials = next
 	return nil
 }
 
 // ExportAll returns a map of all decrypted credentials (hostName -> password).
 func ExportAll() (map[string]string, error) {
+	creds, _, err := ExportAllWithFailures()
+	return creds, err
+}
+
+// ExportAllWithFailures is ExportAll and additionally returns the host names
+// whose stored ciphertext could not be decrypted with the local key. Callers
+// that write portable backups must report those names: silently dropping an
+// undecryptable entry makes a backup look complete while permanently losing
+// that host's password (the raw, machine-bound vault is never packed).
+// Empty or absent passwords are not failures.
+func ExportAllWithFailures() (map[string]string, []string, error) {
 	store, err := getStore()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 
 	result := make(map[string]string, len(store.credentials))
+	var failed []string
 	for name, cred := range store.credentials {
 		if cred.Password == "" {
 			continue
 		}
 		plain, err := decrypt(cred.Password, store.masterKey)
-		if err == nil && plain != "" {
-			result[name] = plain
+		if err != nil {
+			failed = append(failed, name)
+			continue
 		}
+		if plain == "" {
+			continue
+		}
+		result[name] = plain
 	}
-	return result, nil
+	sort.Strings(failed) // stable warning order for callers
+	return result, failed, nil
 }
 
 // ImportAll imports a map of hostName -> plaintext passwords, encrypting them with the local masterKey.
@@ -314,22 +377,39 @@ func ImportAll(creds map[string]string, overwrite bool) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
+	// Stage all imports in a copy so a single failed write cannot leave the
+	// in-memory vault holding passwords that are not actually on disk.
+	next := cloneCredentials(store.credentials)
+	changed := false
 	for name, pass := range creds {
 		if name == "" || pass == "" {
 			continue
 		}
-		if _, exists := store.credentials[name]; exists && !overwrite {
+		if _, exists := next[name]; exists && !overwrite {
 			continue
 		}
 		encrypted, err := encrypt(pass, store.masterKey)
 		if err != nil {
 			return err
 		}
-		store.credentials[name] = Credential{
+		next[name] = Credential{
 			HostName:  name,
 			Password:  encrypted,
 			UpdatedAt: time.Now(),
 		}
+		changed = true
 	}
-	return store.save()
+	// A no-op import (e.g. restoring credentials that are already saved with
+	// overwrite=false) must not rewrite credentials.json: an unnecessary write
+	// churns the vault's ciphertext and mtime, creates an empty vault file when
+	// there is nothing to import, and can fail outright on a read-only vault
+	// even though no credential actually needs to change.
+	if !changed {
+		return nil
+	}
+	if err := store.persist(next); err != nil {
+		return err
+	}
+	store.credentials = next
+	return nil
 }

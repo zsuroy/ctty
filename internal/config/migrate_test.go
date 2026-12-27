@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -372,11 +373,60 @@ func TestMoveOrCopyFileCopyFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0640 {
+	// Windows only models the read-only bit: a writable file always reports
+	// 0666 regardless of the mode passed to OpenFile, so exact POSIX bits
+	// cannot be preserved there. Check that the file stays writable on
+	// Windows, and assert the exact mode on Unix.
+	if perm := info.Mode().Perm(); runtime.GOOS == "windows" {
+		if perm&0200 == 0 {
+			t.Fatalf("permissions not preserved: file became read-only (%o)", perm)
+		}
+	} else if perm != 0640 {
 		t.Fatalf("permissions not preserved: got %o want 0640", perm)
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
 		t.Fatal("source should be removed after a successful copy")
+	}
+}
+
+// TestMoveOrCopyFileCopyFallbackCleansUpDestinationOnSourceRemovalFailure
+// verifies that when the source cannot be removed after the copy landed, the
+// duplicate destination is rolled back so the original stays intact and a
+// later migration can retry cleanly.
+func TestMoveOrCopyFileCopyFallbackCleansUpDestinationOnSourceRemovalFailure(t *testing.T) {
+	failingRename := func(string, string) error {
+		return &os.LinkError{Op: "rename", Err: errors.New("invalid cross-device link")}
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.json")
+	dst := filepath.Join(dir, "dst.json")
+	payload := []byte(`{"moved":true}`)
+	if err := os.WriteFile(src, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	origRemove := removeFile
+	t.Cleanup(func() { removeFile = origRemove })
+	removeFile = func(path string) error {
+		if path == src {
+			return errors.New("source is locked by another process")
+		}
+		return origRemove(path)
+	}
+
+	if err := moveOrCopyFile(failingRename, src, dst); err == nil {
+		t.Fatal("expected source-removal failure to be reported")
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatal("partial copy destination should be removed when source removal fails")
+	}
+	got, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("source must survive a failed move: %v", err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("source content changed: got %s want %s", got, payload)
 	}
 }
 

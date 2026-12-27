@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/zsuroy/ctty/internal/config"
 )
@@ -138,40 +139,113 @@ func appendHosts(dest, sourceName string, hosts []config.SSHHost) error {
 	return nil
 }
 
+// cleanConfigValue strips characters that would let an untrusted import value
+// break out of its single ssh_config line. Imported profiles come from another
+// app's export file (JSON/YAML), which is untrusted input: a display name,
+// hostname, user or command can carry an embedded newline. Writing such a value
+// verbatim injected arbitrary Host blocks / directives into the generated
+// include file — the same ssh_config injection the interactive add/edit path
+// rejects via validation.ValidateHost, but on the import path there is no
+// interactive validation step, so every value is cleaned here at the single
+// write choke point shared by all import sources.
+//
+// Control characters (newline, carriage return, NUL, DEL, C1, …) are the only
+// vector here: every value is written after a "Keyword " prefix on its own
+// line, so an embedded newline/CR is what lets it start a new directive. All
+// of them are removed. Ordinary characters — including a mid-line '#', which
+// OpenSSH does not treat as a comment — are left untouched so legitimate
+// imports are not altered.
+func cleanConfigValue(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, value)
+}
+
 func formatBlocks(hosts []config.SSHHost) string {
 	var b strings.Builder
 	for _, h := range hosts {
 		b.WriteByte('\n')
 		if len(h.Tags) > 0 {
-			b.WriteString("# Tags: " + strings.Join(h.Tags, ", ") + "\n")
+			tags := make([]string, 0, len(h.Tags))
+			for _, tag := range h.Tags {
+				tags = append(tags, cleanConfigValue(tag))
+			}
+			b.WriteString("# Tags: " + strings.Join(tags, ", ") + "\n")
 		}
-		b.WriteString("Host " + h.Name + "\n")
-		b.WriteString("    HostName " + h.Hostname + "\n")
+		b.WriteString("Host " + cleanConfigValue(h.Name) + "\n")
+		b.WriteString("    HostName " + cleanConfigValue(h.Hostname) + "\n")
 		if h.User != "" {
-			b.WriteString("    User " + h.User + "\n")
+			b.WriteString("    User " + cleanConfigValue(h.User) + "\n")
 		}
 		if h.Port != "" && h.Port != "22" {
-			b.WriteString("    Port " + h.Port + "\n")
+			b.WriteString("    Port " + cleanConfigValue(h.Port) + "\n")
 		}
 		if h.Identity != "" {
-			b.WriteString("    IdentityFile " + quoteIfNeeded(h.Identity) + "\n")
+			b.WriteString("    IdentityFile " + quoteIfNeeded(cleanConfigValue(h.Identity)) + "\n")
 		}
 		if h.ProxyJump != "" {
-			b.WriteString("    ProxyJump " + h.ProxyJump + "\n")
+			b.WriteString("    ProxyJump " + cleanConfigValue(h.ProxyJump) + "\n")
 		}
 		if h.ProxyCommand != "" {
-			b.WriteString("    ProxyCommand=" + h.ProxyCommand + "\n")
+			b.WriteString("    ProxyCommand=" + cleanConfigValue(h.ProxyCommand) + "\n")
 		}
 		if h.Options != "" {
 			for _, line := range strings.Split(h.Options, "\n") {
-				line = strings.TrimSpace(line)
-				if line != "" {
-					b.WriteString("    " + line + "\n")
+				line = cleanConfigValue(strings.TrimSpace(line))
+				if line == "" || isStructuralDirective(line) {
+					// Options are per-host extra directives placed inside the
+					// Host block above. A line that opens a new Host/Match
+					// block or pulls in an Include file would break out of that
+					// block (indentation does not scope SSH config), so drop it
+					// rather than let an untrusted export restructure the file.
+					continue
 				}
+				b.WriteString("    " + line + "\n")
 			}
 		}
 	}
 	return b.String()
+}
+
+// configDirective splits an ssh_config line into its lowercase keyword and
+// value. OpenSSH accepts both "Keyword value" and "Keyword=value" (verified
+// with ssh -G: "Host=pwned" opens a new Host block and "Include=/tmp/x" is
+// honored), so the '=' form must be recognized by every guard that inspects
+// directives. Split on the FIRST '=' only so values containing '=' survive.
+func configDirective(line string) (keyword, value string) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	first := fields[0]
+	if eq := strings.IndexByte(first, '='); eq >= 0 {
+		rest := strings.TrimSpace(first[eq+1:])
+		if len(fields) > 1 {
+			if rest != "" {
+				rest += " "
+			}
+			rest += strings.Join(fields[1:], " ")
+		}
+		return strings.ToLower(first[:eq]), rest
+	}
+	return strings.ToLower(first), strings.Join(fields[1:], " ")
+}
+
+// isStructuralDirective reports whether line opens a new ssh_config scope
+// (Host/Match) or includes another file (Include), in either the space or
+// '=' keyword form. These are only valid at the top level; inside an imported
+// Host block they would let an untrusted export redefine which hosts the
+// following options apply to, or pull in arbitrary files. Match is compared
+// on the whole keyword so "HostName" is not caught.
+func isStructuralDirective(line string) bool {
+	switch keyword, _ := configDirective(line); keyword {
+	case "host", "match", "include":
+		return true
+	}
+	return false
 }
 
 func quoteIfNeeded(value string) string {
@@ -218,10 +292,12 @@ func ensureInclude(mainConfig, destFile string) (bool, error) {
 	}
 	out.Write(body)
 
-	if err := os.MkdirAll(filepath.Dir(mainAbs), 0700); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(mainAbs, []byte(out.String()), 0600); err != nil {
+	// Publish atomically: a failed or interrupted write (disk full, killed
+	// process) must never truncate ~/.ssh/config in place, since that file
+	// holds every saved host and has no other copy to restore from. Every
+	// other ctty config writer already stages in a temp file and renames;
+	// do the same here.
+	if err := config.AtomicWriteFile(mainAbs, []byte(out.String()), 0600); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -233,11 +309,10 @@ func includeCovers(mainBody, mainDir, destAbs string) bool {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.EqualFold(fields[0], "Include") {
+		keyword, pattern := configDirective(line)
+		if keyword != "include" || pattern == "" {
 			continue
 		}
-		pattern := strings.Join(fields[1:], " ")
 		expanded := expandIncludePattern(pattern, mainDir)
 		if expanded == destAbs {
 			return true

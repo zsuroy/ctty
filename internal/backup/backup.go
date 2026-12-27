@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,8 +23,10 @@ import (
 	"github.com/zsuroy/ctty/internal/config"
 	"github.com/zsuroy/ctty/internal/credential"
 	"github.com/zsuroy/ctty/internal/ftpconfig"
+	"github.com/zsuroy/ctty/internal/s3config"
 	"github.com/zsuroy/ctty/internal/serialconfig"
 	"github.com/zsuroy/ctty/internal/telnetconfig"
+	"github.com/zsuroy/ctty/internal/transferpath"
 	"github.com/zsuroy/ctty/internal/webdavconfig"
 )
 
@@ -133,6 +136,16 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 
 	// 1. Pack standard config files
 	for _, relName := range standardConfigFiles {
+		// Credentials are NEVER packed verbatim. credentials.json holds
+		// ciphertext bound to THIS machine's derived key: it is unreadable on
+		// any other machine, and it must not leak into a backup made with
+		// --include-credentials=false. The portable, re-encryptable vault.json
+		// written in step 2 is the only credential representation a backup
+		// carries. (The restore-side guard for legacy archives that still
+		// contain a raw credentials.json remains in RestoreBackup.)
+		if relName == "credentials.json" {
+			continue
+		}
 		filePath := filepath.Join(configDir, relName)
 		content, err := os.ReadFile(filePath)
 		if os.IsNotExist(err) {
@@ -151,18 +164,30 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 	// 2. Export credentials if requested
 	hasCreds := false
 	if opts.IncludeCredentials {
-		creds, err := credential.ExportAll()
+		creds, undecryptable, err := credential.ExportAllWithFailures()
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("credentials could not be exported: %v", err))
-		} else if len(creds) > 0 {
-			vaultBytes, err := json.MarshalIndent(creds, "", "  ")
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("credentials could not be encoded: %v", err))
-			} else if err := writeTarEntry(tarWriter, "vault.json", vaultBytes); err != nil {
-				return nil, fmt.Errorf("write vault to archive: %w", err)
-			} else {
-				backedFiles = append(backedFiles, "vault.json")
-				hasCreds = true
+		} else {
+			// A ciphertext that cannot be opened with the local key (e.g. a
+			// vault copied from another machine) is silently skipped by the
+			// export. Since this vault is the only credential representation
+			// a backup carries, say so instead of producing a bundle that
+			// looks complete but permanently lost those passwords.
+			if len(undecryptable) > 0 {
+				warnings = append(warnings, fmt.Sprintf(
+					"credentials for %d host(s) could not be decrypted and were omitted from this backup: %s",
+					len(undecryptable), strings.Join(undecryptable, ", ")))
+			}
+			if len(creds) > 0 {
+				vaultBytes, err := json.MarshalIndent(creds, "", "  ")
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("credentials could not be encoded: %v", err))
+				} else if err := writeTarEntry(tarWriter, "vault.json", vaultBytes); err != nil {
+					return nil, fmt.Errorf("write vault to archive: %w", err)
+				} else {
+					backedFiles = append(backedFiles, "vault.json")
+					hasCreds = true
+				}
 			}
 		}
 	}
@@ -176,7 +201,13 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 		}
 		if sshPath != "" {
 			sshContent, err := os.ReadFile(sshPath)
-			if err == nil && len(sshContent) > 0 {
+			if err != nil {
+				// An explicit --include-ssh that cannot read the file must
+				// not produce a silent, complete-looking backup. Report it
+				// the same way step 1 reports unreadable standard configs so
+				// cmd/backup.go can show the user a partial backup.
+				warnings = append(warnings, fmt.Sprintf("skipped SSH config %s: %v", sshPath, err))
+			} else if len(sshContent) > 0 {
 				if err := writeTarEntry(tarWriter, "ssh_config", sshContent); err != nil {
 					return nil, fmt.Errorf("write ssh config to archive: %w", err)
 				}
@@ -239,10 +270,12 @@ func CreateBackup(opts BackupOptions) (*BackupResult, error) {
 		outPath = filepath.Join(dir, fmt.Sprintf("ctty-backup-%s%s", timestamp, ext))
 	}
 
-	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
-		return nil, fmt.Errorf("create output directory: %w", err)
-	}
-	if err := os.WriteFile(outPath, finalPayload, 0600); err != nil {
+	// Publish atomically: a failed or interrupted write (disk full, killed
+	// process) must never truncate a good backup that already lives at this
+	// path -- a common setup for cron jobs that always write the same file
+	// name. AtomicWriteFile stages in a unique temp file in the same directory
+	// and renames it into place only after the full payload is written+synced.
+	if err := config.AtomicWriteFile(outPath, finalPayload, 0600); err != nil {
 		return nil, fmt.Errorf("write backup file: %w", err)
 	}
 
@@ -304,6 +337,15 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
+		// A backup archive is untrusted input: it may come from another
+		// machine or be supplied by a user. Only flat file names are valid
+		// ctty backup entries, so reject anything that could escape the
+		// restore directory (a "../" traversal, a path separator, an
+		// absolute path or a volume name) before it ever reaches a write.
+		if !safeBackupEntryName(header.Name) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped unsafe archive entry %q", header.Name))
+			continue
+		}
 		data, err := io.ReadAll(tarReader)
 		if err != nil {
 			return nil, fmt.Errorf("read archive entry %s: %w", header.Name, err)
@@ -317,23 +359,65 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 		}
 	}
 
-	for name, content := range fileContents {
+	// A backup made with credentials carries two representations of the same
+	// secrets: vault.json (plaintext, re-encrypted for THIS machine on import)
+	// and credentials.json copied verbatim from the source machine (ciphertext
+	// bound to that machine's derived key). Both target the same destination
+	// file. Writing the machine-bound copy after the portable import made a
+	// restore non-deterministic (map iteration order decided which won) and
+	// could leave every saved password undecryptable on the new machine. When
+	// a portable vault is present and parseable it is authoritative: import it
+	// below and ignore the raw copy so the result no longer depends on
+	// iteration order.
+	//
+	// A corrupt vault must never be silently swallowed: the manifest can still
+	// claim HasCredentials while not a single password survives the restore.
+	// Parse it up front — even for --dry-run, so the preview stays honest —
+	// and surface any failure as a warning, consistent with the manifest and
+	// unsafe-entry handling above. Legacy backups also carry the raw,
+	// machine-bound credentials.json; when the portable vault is unusable,
+	// fall back to that file (decryptable on the machine that made the backup)
+	// instead of dropping every password. Deciding this before the loop keeps
+	// the outcome independent of map iteration order.
+	hasPortableVault := false
+	var vaultCreds map[string]string
+	if rawVault, ok := fileContents["vault.json"]; ok {
+		hasPortableVault = true
+		if err := json.Unmarshal(rawVault, &vaultCreds); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("credentials vault (vault.json) could not be parsed and was not restored: %v", err))
+			hasPortableVault = false
+		}
+	}
+
+	// Iterate in sorted order so RestoredFiles/SkippedFiles (shown by
+	// "ctty restore" and emitted as JSON) and the order of any overwrite
+	// backups are deterministic instead of depending on Go's map iteration.
+	names := make([]string, 0, len(fileContents))
+	for name := range fileContents {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		content := fileContents[name]
 		if name == "manifest.json" {
+			continue
+		}
+		if name == "credentials.json" && hasPortableVault {
 			continue
 		}
 
 		if name == "vault.json" {
+			if !hasPortableVault {
+				continue
+			}
 			if opts.DryRun {
 				res.RestoredFiles = append(res.RestoredFiles, "credentials (vault)")
 				continue
 			}
-			var creds map[string]string
-			if err := json.Unmarshal(content, &creds); err == nil {
-				if err := credential.ImportAll(creds, opts.Overwrite); err != nil {
-					return nil, fmt.Errorf("import credentials: %w", err)
-				}
-				res.RestoredFiles = append(res.RestoredFiles, "credentials (vault)")
+			if err := credential.ImportAll(vaultCreds, opts.Overwrite); err != nil {
+				return nil, fmt.Errorf("import credentials: %w", err)
 			}
+			res.RestoredFiles = append(res.RestoredFiles, "credentials (vault)")
 			continue
 		}
 
@@ -368,7 +452,10 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 					}
 				}
 			}
-			if err := os.WriteFile(targetSSH, content, 0600); err != nil {
+			// Publish through a unique temp file + rename: truncating
+			// ~/.ssh/config in place would destroy the working config on a
+			// failed or interrupted restore, leaving only the fresh .bak.
+			if err := config.AtomicWriteFile(targetSSH, content, 0600); err != nil {
 				return nil, err
 			}
 			res.RestoredFiles = append(res.RestoredFiles, targetSSH)
@@ -395,7 +482,7 @@ func RestoreBackup(opts RestoreOptions) (*RestoreResult, error) {
 				}
 			}
 		}
-		if err := os.WriteFile(destPath, content, 0600); err != nil {
+		if err := config.AtomicWriteFile(destPath, content, 0600); err != nil {
 			return nil, err
 		}
 		res.RestoredFiles = append(res.RestoredFiles, name)
@@ -415,7 +502,9 @@ func backupBeforeOverwrite(path string) error {
 	if err != nil {
 		return fmt.Errorf("stat %s for backup: %w", path, err)
 	}
-	if err := os.WriteFile(path+".bak", data, info.Mode().Perm()); err != nil {
+	// Write atomically too: a failed or interrupted update of an existing
+	// .bak must not destroy the previous rollback copy.
+	if err := config.AtomicWriteFile(path+".bak", data, info.Mode().Perm()); err != nil {
 		return fmt.Errorf("backup %s before overwrite: %w", path, err)
 	}
 	return nil
@@ -435,6 +524,7 @@ type ExportBundle struct {
 	CttyVersion   string                      `json:"ctty_version"`
 	Hosts         []config.SSHHost            `json:"hosts,omitempty"`
 	FTPSites      []ftpconfig.FTPSite         `json:"ftp_sites,omitempty"`
+	S3Sites       []s3config.S3Site           `json:"s3_sites,omitempty"`
 	WebDAVSites   []webdavconfig.WebDAVSite   `json:"webdav_sites,omitempty"`
 	SerialDevices []serialconfig.SerialDevice `json:"serial_devices,omitempty"`
 	TelnetHosts   []telnetconfig.TelnetHost   `json:"telnet_hosts,omitempty"`
@@ -450,7 +540,12 @@ func ExportData(opts ExportOptions) ([]byte, error) {
 		hosts, err = config.ParseSSHConfig()
 	}
 	if err != nil {
-		hosts = nil
+		// An unreadable or corrupt SSH config is not an empty host list — it is
+		// a failed export. Silently continuing here produced a backup that
+		// looked successful but had dropped every SSH host, which is only
+		// discovered when the backup is restored. Surface the error so the CLI
+		// aborts instead of writing a misleading empty bundle.
+		return nil, fmt.Errorf("load ssh config for export: %w", err)
 	}
 
 	// Filter visible hosts
@@ -471,6 +566,16 @@ func ExportData(opts ExportOptions) ([]byte, error) {
 			if i > 0 {
 				sb.WriteString("\n")
 			}
+			// The SSH config reader attaches a tag comment to the NEXT Host
+			// block it opens (tags are "pending" until a Host line). Emit the
+			// comment before the Host line — the same layout every ctty
+			// writer uses — so an exported config round-trips tags onto the
+			// host they belong to. Writing it after the fields (inside the
+			// block) shifted each host's tags onto the following host and
+			// dropped the last host's tags entirely.
+			if len(h.Tags) > 0 {
+				sb.WriteString(fmt.Sprintf("# tags: %s\n", strings.Join(h.Tags, ", ")))
+			}
 			sb.WriteString(fmt.Sprintf("Host %s\n", h.Name))
 			if h.Hostname != "" {
 				sb.WriteString(fmt.Sprintf("    HostName %s\n", h.Hostname))
@@ -490,18 +595,58 @@ func ExportData(opts ExportOptions) ([]byte, error) {
 			if h.ProxyCommand != "" {
 				sb.WriteString(fmt.Sprintf("    ProxyCommand %s\n", h.ProxyCommand))
 			}
-			if len(h.Tags) > 0 {
-				sb.WriteString(fmt.Sprintf("    # tags: %s\n", strings.Join(h.Tags, ", ")))
+			if h.RemoteCommand != "" {
+				sb.WriteString(fmt.Sprintf("    RemoteCommand %s\n", h.RemoteCommand))
+			}
+			if h.RequestTTY != "" {
+				sb.WriteString(fmt.Sprintf("    RequestTTY %s\n", h.RequestTTY))
+			}
+			// Preserve free-form SSH options (ServerAliveInterval, Compression,
+			// SetEnv, ...) so an exported config round-trips through ctty or
+			// OpenSSH without silently dropping per-host settings. Skip blank
+			// lines and structural directives in BOTH "Keyword value" and
+			// OpenSSH's "Keyword=value" form (e.g. Match=all), matching the
+			// write-layer guard so an exported config cannot restructure hosts.
+			for _, option := range strings.Split(h.Options, "\n") {
+				option = strings.TrimSpace(option)
+				if option == "" {
+					continue
+				}
+				switch config.ConfigDirectiveKeyword(option) {
+				case "host", "match", "include":
+					continue
+				}
+				sb.WriteString(fmt.Sprintf("    %s\n", option))
 			}
 		}
 		return []byte(sb.String()), nil
 	}
 
-	// Default JSON format: gather all connection types
-	ftpSites, _ := ftpconfig.Load()
-	webdavSites, _ := webdavconfig.Load()
-	serialDevs, _ := serialconfig.Load()
-	telnetHosts, _ := telnetconfig.Load()
+	// Default JSON format: gather all connection types. Each Load() treats a
+	// missing file as an empty list, so any error here is a genuine read/parse
+	// failure. Silently discarding it would emit a backup missing every site
+	// of that protocol — the same silent data loss the config writers already
+	// guard against. Abort so the caller reports the failed export.
+	ftpSites, err := ftpconfig.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load ftp sites for export: %w", err)
+	}
+	s3Sites, err := s3config.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load s3 sites for export: %w", err)
+	}
+	webdavSites, err := webdavconfig.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load webdav sites for export: %w", err)
+	}
+	serialDevs, err := serialconfig.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load serial devices for export: %w", err)
+	}
+	telnetHosts, err := telnetconfig.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load telnet hosts for export: %w", err)
+	}
 
 	bundle := ExportBundle{
 		Schema:        "ctty.export.v1",
@@ -509,12 +654,40 @@ func ExportData(opts ExportOptions) ([]byte, error) {
 		CttyVersion:   AppVersion,
 		Hosts:         hosts,
 		FTPSites:      ftpSites,
+		S3Sites:       s3Sites,
 		WebDAVSites:   webdavSites,
 		SerialDevices: serialDevs,
 		TelnetHosts:   telnetHosts,
 	}
 
 	return json.MarshalIndent(bundle, "", "  ")
+}
+
+// safeBackupEntryName reports whether name is a flat file name that is safe to
+// restore. ctty backups only ever contain flat entries (config.json,
+// vault.json, ssh_config, manifest.json, ...). Rejecting separators, traversal
+// components, absolute paths and drive volumes prevents a crafted archive from
+// writing outside the restore directory on either Unix or Windows.
+func safeBackupEntryName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	// Reject both separator styles on every platform: an archive crafted on
+	// Windows can carry "\", one crafted on Unix can carry "/".
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	if filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
+		return false
+	}
+	// Backup archives travel across platforms, so Win32 hazards must be
+	// rejected on every host OS: a tar packed on macOS/Linux containing
+	// CON, report. or report.txt:stream would corrupt files or hang the
+	// console when unpacked on Windows (and "C:evil" is a drive name).
+	if transferpath.UnsafeWindowsName(name) {
+		return false
+	}
+	return true
 }
 
 func writeTarEntry(tw *tar.Writer, name string, content []byte) error {

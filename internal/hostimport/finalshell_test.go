@@ -56,6 +56,45 @@ func TestFinalShellParseArray(t *testing.T) {
 	}
 }
 
+func TestFinalShellParseWrappedObject(t *testing.T) {
+	// FinalShell exports sometimes wrap the connection list under
+	// "connections" or "conn". encoding/json ignores unknown fields, so the
+	// old single-object-first logic decoded these as an empty host and
+	// silently imported nothing.
+	cases := []struct {
+		name, data string
+	}{
+		{"connections", `{"connections":[
+			{"name":"Wrapped One","host":"10.2.3.4","user_name":"root","port":22},
+			{"name":"Wrapped Two","ip":"10.2.3.5","userName":"admin"}
+		]}`},
+		{"conn", `{"conn":[
+			{"name":"Legacy One","hostname":"10.2.3.6","user":"ubuntu","port":"2222"}
+		]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src, _ := Lookup("finalshell")
+			hosts, err := src.Parse([]byte(tc.data))
+			if err != nil {
+				t.Fatalf("parse finalshell wrapped: %v", err)
+			}
+			if len(hosts) == 0 {
+				t.Fatalf("expected wrapped hosts, got 0")
+			}
+		})
+	}
+
+	src, _ := Lookup("finalshell")
+	hosts, err := src.Parse([]byte(`{"connections":[{"name":"Wrapped One","host":"10.2.3.4","user_name":"root","port":22}]}`))
+	if err != nil {
+		t.Fatalf("parse finalshell wrapped: %v", err)
+	}
+	if len(hosts) != 1 || hosts[0].Name != "Wrapped-One" || hosts[0].Hostname != "10.2.3.4" {
+		t.Errorf("unexpected wrapped host: %+v", hosts)
+	}
+}
+
 func TestFinalShellParseSingleObject(t *testing.T) {
 	data := []byte(`{
   "name": "Single Server",

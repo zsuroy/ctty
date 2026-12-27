@@ -85,6 +85,36 @@ func newHistoryManagerAt(historyPath string) *HistoryManager {
 	return hm
 }
 
+// salvageHistoryData returns the contents to write when migrating a legacy
+// history file. A torn write leaves trailing bytes after one complete JSON
+// object; loadHistory already salvages that shape on every startup, so
+// migration must not discard it by requiring json.Valid on the whole file.
+// Truly unreadable content is rejected so corruption is never propagated into
+// the new config directory.
+func salvageHistoryData(data []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return data, nil
+	}
+
+	var loaded ConnectionHistory
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&loaded); err != nil {
+		return nil, err
+	}
+	if loaded.Connections == nil {
+		loaded.Connections = make(map[string]ConnectionInfo)
+	}
+
+	if rest := bytes.TrimSpace(data[dec.InputOffset():]); len(rest) > 0 {
+		clean, err := json.MarshalIndent(loaded, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return clean, nil
+	}
+	return data, nil
+}
+
 // migrateOldHistoryFile migrates the old history file from ~/.ssh to ~/.config/ctty
 // TODO: Remove this migration logic in v2.0.0 (introduced in v1.6.0)
 func migrateOldHistoryFile(newHistoryPath string) error {
@@ -112,13 +142,17 @@ func migrateOldHistoryFile(newHistoryPath string) error {
 	}
 
 	// Never propagate a corrupted legacy file into the new location: it would
-	// only move the corruption forward and poison every future startup.
-	if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) {
-		return fmt.Errorf("skip migrating corrupted history file %s", oldHistoryPath)
+	// only move the corruption forward and poison every future startup. A valid
+	// first object with trailing torn-write bytes is salvaged instead, matching
+	// loadHistory, so existing connection records survive the upgrade.
+	migrated, err := salvageHistoryData(data)
+	if err != nil {
+		return fmt.Errorf("skip migrating corrupted history file %s: %w", oldHistoryPath, err)
 	}
 
-	// Write to new location
-	if err := config.AtomicWriteFile(newHistoryPath, data, 0644); err != nil {
+	// Write to new location with the same private permissions as writeHistory:
+	// history contains hostnames and connection counts.
+	if err := config.AtomicWriteFile(newHistoryPath, migrated, 0600); err != nil {
 		return err
 	}
 
@@ -168,14 +202,32 @@ func (hm *HistoryManager) loadHistory() {
 }
 
 // backupUnreadableFile keeps a copy of a corrupted history file for debugging.
+// The name uses nanoseconds (and a collision suffix) so a second unreadable
+// file seen in the same second never overwrites an earlier recovery copy.
+// Writing through AtomicWriteFile also avoids truncating an existing .corrupt-*
+// file or leaving a torn backup behind when a write fails mid-way.
 func (hm *HistoryManager) backupUnreadableFile(data []byte) {
-	backupPath := fmt.Sprintf("%s.corrupt-%d", hm.historyPath, time.Now().Unix())
-	_ = os.WriteFile(backupPath, data, 0600) // Best effort only
+	stamp := time.Now().UnixNano()
+	backupPath := fmt.Sprintf("%s.corrupt-%d", hm.historyPath, stamp)
+	for i := 1; ; i++ {
+		if _, err := os.Stat(backupPath); os.IsNotExist(err) {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.corrupt-%d-%d", hm.historyPath, stamp, i)
+	}
+	_ = config.AtomicWriteFile(backupPath, data, 0600) // Best effort only
 }
 
 // saveHistory saves the connection history to the JSON file.
 func (hm *HistoryManager) saveHistory() error {
-	data, err := json.MarshalIndent(hm.history, "", "  ")
+	return hm.writeHistory(hm.history)
+}
+
+// writeHistory persists a prepared history snapshot without touching the
+// manager's live state. Mutations stage their changes in a copy, call this
+// first, and install the copy only once the write succeeds.
+func (hm *HistoryManager) writeHistory(h *ConnectionHistory) error {
+	data, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -185,33 +237,47 @@ func (hm *HistoryManager) saveHistory() error {
 	return config.AtomicWriteFile(hm.historyPath, data, 0600)
 }
 
+// cloneConnectionHistory returns a detached copy of h for transactional writes.
+func cloneConnectionHistory(h *ConnectionHistory) *ConnectionHistory {
+	cloned := &ConnectionHistory{Connections: make(map[string]ConnectionInfo, len(h.Connections))}
+	for name, conn := range h.Connections {
+		conn.PortForwarding = clonePortForwardConfig(conn.PortForwarding)
+		cloned.Connections[name] = conn
+	}
+	return cloned
+}
+
 // RecordConnection records a new connection for the specified host
 func (hm *HistoryManager) RecordConnection(hostName string) error {
 	hm.mu.Lock()
 	defer hm.mu.Unlock()
 
-	hm.recordConnectionLocked(hostName, nil)
-
-	return hm.saveHistory()
+	staged := cloneConnectionHistory(hm.history)
+	recordConnectionIn(staged, hostName, nil)
+	if err := hm.writeHistory(staged); err != nil {
+		return err
+	}
+	hm.history = staged
+	return nil
 }
 
-// recordConnectionLocked updates the record for hostName. Callers must hold mu.
-func (hm *HistoryManager) recordConnectionLocked(hostName string, pf *PortForwardConfig) {
+// recordConnectionIn updates the record for hostName in a staged snapshot.
+func recordConnectionIn(h *ConnectionHistory, hostName string, pf *PortForwardConfig) {
 	now := time.Now()
 
-	if conn, exists := hm.history.Connections[hostName]; exists {
+	if conn, exists := h.Connections[hostName]; exists {
 		// Update existing connection
 		conn.LastConnect = now
 		conn.ConnectCount++
 		if pf != nil {
 			conn.PortForwarding = pf
 		}
-		hm.history.Connections[hostName] = conn
+		h.Connections[hostName] = conn
 		return
 	}
 
 	// Create new connection record
-	hm.history.Connections[hostName] = ConnectionInfo{
+	h.Connections[hostName] = ConnectionInfo{
 		HostName:       hostName,
 		LastConnect:    now,
 		ConnectCount:   1,
@@ -326,14 +392,19 @@ func (hm *HistoryManager) CleanupOldEntries(currentHosts []config.SSHHost) error
 		currentHostNames[host.Name] = true
 	}
 
+	staged := cloneConnectionHistory(hm.history)
 	// Remove entries for hosts that no longer exist
-	for hostName := range hm.history.Connections {
+	for hostName := range staged.Connections {
 		if !currentHostNames[hostName] {
-			delete(hm.history.Connections, hostName)
+			delete(staged.Connections, hostName)
 		}
 	}
 
-	return hm.saveHistory()
+	if err := hm.writeHistory(staged); err != nil {
+		return err
+	}
+	hm.history = staged
+	return nil
 }
 
 // GetAllConnectionsInfo returns all connection information sorted by last connection time
@@ -343,6 +414,9 @@ func (hm *HistoryManager) GetAllConnectionsInfo() []ConnectionInfo {
 
 	var connections []ConnectionInfo
 	for _, conn := range hm.history.Connections {
+		// ConnectionInfo is a value, but PortForwarding is a pointer into the
+		// manager's state. Detach it so callers cannot mutate saved history.
+		conn.PortForwarding = clonePortForwardConfig(conn.PortForwarding)
 		connections = append(connections, conn)
 	}
 
@@ -366,9 +440,25 @@ func (hm *HistoryManager) RecordPortForwarding(hostName, forwardType, localPort,
 		BindAddress: bindAddress,
 	}
 
-	hm.recordConnectionLocked(hostName, portForwardConfig)
+	staged := cloneConnectionHistory(hm.history)
+	recordConnectionIn(staged, hostName, portForwardConfig)
+	if err := hm.writeHistory(staged); err != nil {
+		return err
+	}
+	hm.history = staged
+	return nil
+}
 
-	return hm.saveHistory()
+// clonePortForwardConfig detaches a saved config from the manager's state.
+// Callers are free to edit the returned value (for example while filling a
+// form); without a copy such an edit would silently change history and be
+// persisted by the next unrelated write.
+func clonePortForwardConfig(pf *PortForwardConfig) *PortForwardConfig {
+	if pf == nil {
+		return nil
+	}
+	copy := *pf
+	return &copy
 }
 
 // GetPortForwardingConfig retrieves the last used port forwarding configuration for a host
@@ -377,7 +467,7 @@ func (hm *HistoryManager) GetPortForwardingConfig(hostName string) *PortForwardC
 	defer hm.mu.Unlock()
 
 	if conn, exists := hm.history.Connections[hostName]; exists {
-		return conn.PortForwarding
+		return clonePortForwardConfig(conn.PortForwarding)
 	}
 	return nil
 }
