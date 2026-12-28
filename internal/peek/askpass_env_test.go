@@ -67,14 +67,14 @@ func TestBuildSSHEnvOverridesStaleAskpass(t *testing.T) {
 	t.Setenv("CTTY_ASKPASS_TOKEN", staleToken)
 	t.Setenv("DISPLAY", ":0")
 
-	env := BuildSSHEnv(host)
+	env := BuildSSHEnv(host, "")
 
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	for _, key := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "CTTY_ASKPASS_TOKEN", "DISPLAY"} {
+	for _, key := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "CTTY_ASKPASS_TARGET", "DISPLAY"} {
 		if n := countKey(env, key); n != 1 {
 			t.Errorf("%s appears %d times in child env, want exactly 1", key, n)
 		}
@@ -86,13 +86,11 @@ func TestBuildSSHEnvOverridesStaleAskpass(t *testing.T) {
 	if got, _ := firstValue(env, "SSH_ASKPASS_REQUIRE"); got != "force" {
 		t.Errorf("effective SSH_ASKPASS_REQUIRE = %q, want %q", got, "force")
 	}
-	gotToken, _ := firstValue(env, "CTTY_ASKPASS_TOKEN")
-	plain, err := base64.StdEncoding.DecodeString(gotToken)
-	if err != nil {
-		t.Fatalf("decode effective token: %v", err)
+	if _, ok := firstValue(env, "CTTY_ASKPASS_TOKEN"); ok {
+		t.Fatal("legacy askpass token leaked into child env")
 	}
-	if string(plain) != password {
-		t.Errorf("effective askpass token = %q, want the saved password %q", plain, password)
+	if got, _ := firstValue(env, "CTTY_ASKPASS_TARGET"); got != host {
+		t.Errorf("askpass target = %q, want %q", got, host)
 	}
 	if got, _ := firstValue(env, "DISPLAY"); got != "ctty:0" {
 		t.Errorf("effective DISPLAY = %q, want %q", got, "ctty:0")

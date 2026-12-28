@@ -511,7 +511,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					hostName = msg.sshArgs[len(msg.sshArgs)-1]
 				}
 				if hostName != "" {
-					configureSSHAskpass(sshCmd, hostName)
+					configureSSHAskpass(sshCmd, hostName, m.configFile, true)
 				}
 
 				// Record the connection in history
@@ -1010,7 +1010,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", "--", msg.hostName, msg.command)
 		}
-		configureSSHAskpass(sshCmd, msg.hostName)
+		configureSSHAskpass(sshCmd, msg.hostName, m.configFile, true)
 		return m, execProcess(sshCmd, func(err error) tea.Msg {
 			return tea.Quit()
 		})
@@ -1385,7 +1385,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				} else {
 					sshCmd = exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", "--", targetHost.Name)
 				}
-				configureSSHAskpass(sshCmd, targetHost.Name)
+				configureSSHAskpass(sshCmd, targetHost.Name, m.configFile, true)
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
 				})
@@ -1561,7 +1561,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 
 				// Set up SSH_ASKPASS (and BatchMode relaxation) for zero-touch auto-login with saved passwords
-				configureSSHAskpass(sshCmd, hostName)
+				configureSSHAskpass(sshCmd, hostName, m.configFile, true)
 
 				return m, execProcess(sshCmd, func(err error) tea.Msg {
 					return tea.Quit()
@@ -2068,14 +2068,6 @@ func (m *Model) reloadHosts() error {
 	return nil
 }
 
-// buildSSHEnv constructs the environment for the SSH command, injecting
-// SSH_ASKPASS variables when a saved password exists for the host.
-// It shares the CLI's credential.AskpassEnv helper so stale askpass values
-// inherited from the shell can never shadow ctty's own.
-func buildSSHEnv(hostName string) []string {
-	return credential.AskpassEnv(os.Environ(), hostName)
-}
-
 // configureSSHAskpass installs ctty's askpass environment on an ssh command
 // and relaxes BatchMode only when a saved password is available. OpenSSH's
 // BatchMode=yes disables password and keyboard-interactive authentication
@@ -2083,8 +2075,8 @@ func buildSSHEnv(hostName string) []string {
 // makes saved passwords fail whenever ~/.ssh/config sets BatchMode yes. The
 // options are inserted before the "--" delimiter so they apply to the ssh
 // client rather than the destination or remote command.
-func configureSSHAskpass(cmd *exec.Cmd, hostName string) {
-	env := buildSSHEnv(hostName)
+func configureSSHAskpass(cmd *exec.Cmd, hostName, configFile string, interactive bool) {
+	env := credential.AskpassEnv(os.Environ(), hostName, configFile, interactive)
 	opts := credential.AskpassAuthOptions(env)
 	if len(opts) > 0 {
 		idx := len(cmd.Args)
@@ -2100,5 +2092,5 @@ func configureSSHAskpass(cmd *exec.Cmd, hostName string) {
 		args = append(args, cmd.Args[idx:]...)
 		cmd.Args = args
 	}
-	cmd.Env = env
+	cmd.Env = credential.AskpassCommandEnv(env, cmd.Args[1:])
 }

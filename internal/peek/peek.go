@@ -249,8 +249,8 @@ func FormatError(err error, raw string) string {
 // SSH_ASKPASS variables when a saved password exists for the host. It strips
 // any stale askpass values inherited from the shell first so ctty's are the
 // only ones the child ssh process sees.
-func BuildSSHEnv(hostName string) []string {
-	return credential.AskpassEnv(os.Environ(), hostName)
+func BuildSSHEnv(hostName, configFile string) []string {
+	return credential.AskpassEnv(os.Environ(), hostName, configFile, false)
 }
 
 // AskpassAuthOptions returns the ssh options required when ctty's built-in
@@ -296,7 +296,7 @@ func FetchHostStats(ctx context.Context, host config.SSHHost, configFile string,
 	if timeoutSec < 1 {
 		timeoutSec = 1
 	}
-	env := BuildSSHEnv(host.Name)
+	env := BuildSSHEnv(host.Name, configFile)
 	args = append(args,
 		"-o", fmt.Sprintf("ConnectTimeout=%d", timeoutSec),
 		"-o", "StrictHostKeyChecking=accept-new",
@@ -319,7 +319,7 @@ func FetchHostStats(ctx context.Context, host config.SSHHost, configFile string,
 	args = append(args, probeScript)
 
 	cmd := exec.CommandContext(probeCtx, "ssh", args...)
-	cmd.Env = env
+	cmd.Env = credential.AskpassCommandEnv(env, args)
 
 	out, err := cmd.CombinedOutput()
 	raw := string(out)

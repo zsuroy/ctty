@@ -2,17 +2,18 @@ package connectivity
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zsuroy/ctty/internal/config"
+	"github.com/zsuroy/ctty/internal/credential"
 )
 
 // fakeSSHReexecEnv marks the child test process that is standing in for `ssh`.
@@ -22,16 +23,18 @@ const fakeSSHModeEnv = "CTTY_FAKE_SSH_MODE"
 const fakeSSHAuthMode = "auth"
 const fakeSSHLogEnv = "CTTY_FAKE_SSH_LOG"
 const fakeSSHAuthPasswordEnv = "CTTY_FAKE_SSH_EXPECT_PASS"
+const fakeSSHAuthPromptEnv = "CTTY_FAKE_SSH_PROMPT"
 const fakeAskpassChildEnv = "CTTY_FAKE_SSH_ASKPASS_CHILD"
 
 func TestMain(m *testing.M) {
 	// The askpass child is the same test binary; check its marker first so it
 	// never falls through into the fake-ssh branch.
 	if os.Getenv(fakeAskpassChildEnv) == "1" {
-		if plain, err := base64.StdEncoding.DecodeString(os.Getenv("CTTY_ASKPASS_TOKEN")); err == nil {
-			fmt.Print(string(plain))
+		if !credential.IsAskPass() {
+			os.Exit(1)
 		}
-		os.Exit(0)
+		_ = os.Unsetenv(fakeAskpassChildEnv)
+		os.Exit(credential.HandleAskPass())
 	}
 	if os.Getenv(fakeSSHReexecEnv) == "1" {
 		if record := os.Getenv(fakeSSHRecordEnv); record != "" {
@@ -56,6 +59,19 @@ func TestMain(m *testing.M) {
 // password prompt; only the expected password succeeds. argv and the relevant
 // env keys are logged so tests can assert the non-interactive guard too.
 func fakeSSHAuth(args []string) int {
+	if len(args) > 0 && args[0] == "-G" {
+		host := args[slices.Index(args, "--")+1]
+		user := "alice"
+		if host == "bastion" {
+			user = "admin"
+		}
+		fmt.Printf("user %s\nhostname %s\nport 22\n", user, host)
+		if host == "pw-jump" {
+			fmt.Println("proxyjump bastion")
+		}
+		return 0
+	}
+
 	if path := os.Getenv(fakeSSHLogEnv); path != "" {
 		entry := strings.Join(args, "\n") + "\n---\n" +
 			"BatchMode=" + firstFakeEnv("BatchMode") + "\n" +
@@ -72,7 +88,7 @@ func fakeSSHAuth(args []string) int {
 		fmt.Fprintln(os.Stderr, "Permission denied (publickey).")
 		return 255
 	}
-	askpassCmd := exec.Command(askpass, "password:")
+	askpassCmd := exec.Command(askpass, os.Getenv(fakeSSHAuthPromptEnv))
 	askpassCmd.Env = append(os.Environ(), fakeAskpassChildEnv+"=1")
 	out, err := askpassCmd.Output()
 	if err != nil || strings.TrimRight(string(out), "\r\n") != os.Getenv(fakeSSHAuthPasswordEnv) {
