@@ -320,7 +320,7 @@ func runSSHCommandWithTimeout(hostName string, remoteCmd []string, timeout time.
 		defer cancel()
 	}
 
-	env := credential.AskpassEnv(os.Environ(), hostName)
+	env := credential.AskpassEnv(os.Environ(), hostName, configFile, false)
 	var args []string
 	if configFile != "" {
 		args = append(args, "-F", configFile)
@@ -339,7 +339,7 @@ func runSSHCommandWithTimeout(hostName string, remoteCmd []string, timeout time.
 	args = append(args, "--", hostName)
 	args = append(args, remoteCmd...)
 
-	sshCmd := execSSHCommand(ctx, bounded, env, "ssh", args...)
+	sshCmd := execSSHCommand(ctx, bounded, credential.AskpassCommandEnv(env, args), "ssh", args...)
 
 	var stdout, stderr bytes.Buffer
 	sshCmd.Stdout = &stdout

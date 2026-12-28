@@ -213,7 +213,7 @@ func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.
 	// inherited from the shell before installing ctty's built-in helper for a
 	// host with a saved password. Without it, a desktop keyring helper or an
 	// exported SSH_ASKPASS_REQUIRE=never could take over the child process.
-	env := credential.AskpassEnv(os.Environ(), host.Name)
+	env := credential.AskpassEnv(os.Environ(), host.Name, pm.configFile, false)
 
 	// Construct the SSH command. Put the auth options before -F so they win
 	// over any BatchMode yes in the user's config file (OpenSSH uses the
@@ -245,7 +245,7 @@ func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.
 	// Create command with the wall-clock-bounded context. A deadline/cancellation
 	// kills the process and yields a non-nil error, which is reported Offline.
 	cmd := exec.CommandContext(pingCtx, "ssh", args...)
-	cmd.Env = env
+	cmd.Env = credential.AskpassCommandEnv(env, args)
 
 	// Run the command
 	err := cmd.Run()

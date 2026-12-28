@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,15 +26,21 @@ const (
 
 func init() {
 	if os.Getenv(uiFakeSSHAskpassChild) == "1" {
-		if plain, err := base64.StdEncoding.DecodeString(os.Getenv("CTTY_ASKPASS_TOKEN")); err == nil {
-			fmt.Print(string(plain))
+		if !credential.IsAskPass() {
+			os.Exit(1)
 		}
-		os.Exit(0)
+		_ = os.Unsetenv(uiFakeSSHAskpassChild)
+		os.Exit(credential.HandleAskPass())
 	}
 	if os.Getenv(uiFakeSSHChildEnv) != "1" {
 		return
 	}
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "-G" {
+		fmt.Print("user alice\nhostname 10.0.0.1\nport 22\n")
+		os.Exit(0)
+	}
+
 	batch := uiFakeFirstEnv("BatchMode")
 	require := uiFakeFirstEnv("SSH_ASKPASS_REQUIRE")
 	askpass := uiFakeFirstEnv("SSH_ASKPASS")
@@ -57,7 +62,7 @@ func init() {
 			fmt.Fprintln(os.Stderr, "Permission denied (publickey,password).")
 			os.Exit(255)
 		}
-		cmd := exec.Command(askpass, "password:")
+		cmd := exec.Command(askpass, "alice@10.0.0.1's password: ")
 		cmd.Env = append(os.Environ(), uiFakeSSHAskpassChild+"=1")
 		out, err := cmd.Output()
 		if err != nil || strings.TrimRight(string(out), "\r\n") != os.Getenv(uiFakeSSHExpectPassEnv) {
@@ -124,7 +129,11 @@ func TestBatchExecSavedPasswordWorksWithBatchModeYes(t *testing.T) {
 	}
 	logPath := installFakeUISSH(t, "s3cr3t")
 
-	msg := batchExecCmd([]config.SSHHost{{Name: "batch-host", Hostname: "10.0.0.1"}}, "", "uptime")()
+	configFile := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(configFile, []byte("Host batch-host\n HostName 10.0.0.1\n User alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msg := batchExecCmd([]config.SSHHost{{Name: "batch-host", Hostname: "10.0.0.1", User: "alice"}}, configFile, "uptime")()
 	done, ok := msg.(batchExecDoneMsg)
 	if !ok {
 		t.Fatalf("unexpected msg type %T", msg)
@@ -178,7 +187,7 @@ func TestConfigureSSHAskpassAllExecShapes(t *testing.T) {
 				t.Fatalf("SetPassword: %v", err)
 			}
 			cmd := exec.Command(shape.args[0], shape.args[1:]...)
-			configureSSHAskpass(cmd, "web1")
+			configureSSHAskpass(cmd, "web1", "", true)
 
 			dashDash := -1
 			for i, a := range cmd.Args {
@@ -211,7 +220,7 @@ func TestConfigureSSHAskpassAllExecShapes(t *testing.T) {
 
 			// A host without a saved password keeps the command unchanged.
 			clean := exec.Command(shape.args[0], shape.args[1:]...)
-			configureSSHAskpass(clean, "other-host")
+			configureSSHAskpass(clean, "other-host", "", true)
 			if strings.Join(clean.Args, "\x00") != strings.Join(shape.args, "\x00") {
 				t.Fatalf("no-password command was modified: got %v, want %v", clean.Args, shape.args)
 			}

@@ -73,7 +73,7 @@ func batchExecCmd(hosts []config.SSHHost, configFile, command string) tea.Cmd {
 				args = append(args, "--", targetHost, command)
 
 				cmd := exec.CommandContext(ctx, "ssh", args...)
-				configureSSHAskpass(cmd, target.Name)
+				configureSSHAskpass(cmd, target.Name, configFile, false)
 				out, err := cmd.CombinedOutput()
 
 				results[idx] = BatchResult{

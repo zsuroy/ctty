@@ -53,15 +53,20 @@ func TestPingProxyJumpUsesSavedPasswordAskpass(t *testing.T) {
 	isolatePingVault(t)
 	logPath := filepath.Join(t.TempDir(), "ssh-auth.txt")
 	installAuthFakeSSH(t, logPath)
-	if err := credential.SetPassword("pw-jump", "s3cret"); err != nil {
+	if err := credential.SetPassword("bastion", "s3cret"); err != nil {
 		t.Fatalf("seed password: %v", err)
 	}
 	t.Setenv(fakeSSHAuthPasswordEnv, "s3cret")
 
-	pm := NewPingManager(3*time.Second, "")
+	t.Setenv(fakeSSHAuthPromptEnv, "admin@bastion's password: ")
+	configFile := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(configFile, []byte("Host pw-jump\n User alice\n ProxyJump bastion\nHost bastion\n User admin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pm := NewPingManager(3*time.Second, configFile)
 	res := pm.PingHost(context.Background(), config.SSHHost{Name: "pw-jump", ProxyJump: "bastion"})
 	if res.Status != StatusOnline {
-		t.Fatalf("ProxyJump host with a saved password: got status %v (err=%v), want Online", res.Status, res.Error)
+		t.Fatalf("ProxyJump hop with a saved password: got status %v (err=%v), want Online", res.Status, res.Error)
 	}
 }
 
@@ -74,7 +79,12 @@ func TestPingProxyCommandUsesSavedPasswordAskpass(t *testing.T) {
 	}
 	t.Setenv(fakeSSHAuthPasswordEnv, "s3cret")
 
-	pm := NewPingManager(3*time.Second, "")
+	t.Setenv(fakeSSHAuthPromptEnv, "alice@pw-proxy's password: ")
+	configFile := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(configFile, []byte("Host pw-proxy\n User alice\n ProxyCommand nc %h %p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pm := NewPingManager(3*time.Second, configFile)
 	res := pm.PingHost(context.Background(), config.SSHHost{Name: "pw-proxy", ProxyCommand: "nc %h %p"})
 	if res.Status != StatusOnline {
 		t.Fatalf("ProxyCommand host with a saved password: got status %v (err=%v), want Online", res.Status, res.Error)

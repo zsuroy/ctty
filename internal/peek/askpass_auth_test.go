@@ -2,7 +2,6 @@ package peek
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,10 +27,11 @@ const (
 // observable without a network SSH server.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakePeekAskpassEnv) == "1" {
-		if plain, err := base64.StdEncoding.DecodeString(os.Getenv("CTTY_ASKPASS_TOKEN")); err == nil {
-			fmt.Print(string(plain))
+		if !credential.IsAskPass() {
+			os.Exit(1)
 		}
-		os.Exit(0)
+		_ = os.Unsetenv(fakePeekAskpassEnv)
+		os.Exit(credential.HandleAskPass())
 	}
 	if os.Getenv(fakePeekSSHEnv) == "1" {
 		os.Exit(fakePeekSSH(os.Args[1:]))
@@ -52,6 +52,11 @@ const fakePeekProbeOutput = " 21:00:20 up  2:14,  1 user,  load average: 0.10, 0
 // disabled entirely, so SSH_ASKPASS is never invoked and a password-only host
 // fails with Permission denied.
 func fakePeekSSH(args []string) int {
+	if len(args) > 0 && args[0] == "-G" {
+		fmt.Print("user alice\nhostname pw-host\nport 22\n")
+		return 0
+	}
+
 	if record := os.Getenv(fakePeekRecordEnv); record != "" {
 		if err := os.WriteFile(record, []byte(strings.Join(args, "\n")), 0o600); err != nil {
 			return 2
@@ -67,7 +72,7 @@ func fakePeekSSH(args []string) int {
 		fmt.Fprintln(os.Stderr, "Permission denied (publickey).")
 		return 255
 	}
-	askpassCmd := exec.Command(askpass, "password:")
+	askpassCmd := exec.Command(askpass, "alice@pw-host's password: ")
 	askpassCmd.Env = append(os.Environ(), fakePeekAskpassEnv+"=1")
 	out, err := askpassCmd.Output()
 	if err != nil || strings.TrimRight(string(out), "\r\n") != os.Getenv(fakePeekPassEnv) {
@@ -120,7 +125,11 @@ func TestFetchHostStatsUsesSavedPasswordAskpass(t *testing.T) {
 	}
 	t.Setenv(fakePeekPassEnv, "s3cret")
 
-	stats, _, err := FetchHostStats(context.Background(), config.SSHHost{Name: "pw-host"}, "", 3*time.Second)
+	configFile := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(configFile, []byte("Host pw-host\n User alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stats, _, err := FetchHostStats(context.Background(), config.SSHHost{Name: "pw-host", User: "alice"}, configFile, 3*time.Second)
 	if err != nil {
 		t.Fatalf("FetchHostStats with a saved password failed: %v", err)
 	}
